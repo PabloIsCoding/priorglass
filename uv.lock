@@ -853,6 +853,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pymc" },
     { name = "pytensor" },
+    { name = "xarray" },
 ]
 
 [package.dev-dependencies]
@@ -867,6 +868,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.26,<2.4" },
     { name = "pymc", specifier = ">=5.23,<6" },
     { name = "pytensor", specifier = ">=2.31,<3" },
+    { name = "xarray" },
 ]
 
 [package.metadata.requires-dev]

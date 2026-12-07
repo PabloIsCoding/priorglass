@@ -26,7 +26,10 @@ button {
   padding: .45rem .65rem;
 }
 button:hover { background: #eaf5f1; }
-button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 
 #graph {
   position: fixed;
@@ -103,6 +106,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
 }
 .legend { display: flex; flex-wrap: wrap; gap: .35rem .7rem; margin-top: .65rem; }
 .legend li { display: flex; gap: .35rem; align-items: center; font-size: .8rem; }
+.legend .swatch { width: .9rem; height: .9rem; }
 
 dialog {
   position: fixed;
@@ -126,7 +130,7 @@ dialog {
   background: var(--paper);
   border-bottom: 1px solid var(--border);
 }
-#inspector-role { color: var(--accent); font-weight: 650; font-size: .875rem; }
+#inspector-role { font-weight: 650; font-size: .875rem; }
 #inspector-title { overflow-wrap: anywhere; font-size: 1.25rem; }
 #details { display: grid; gap: 1.2rem; padding: 1rem 1.25rem 1.5rem; }
 #details section { display: grid; gap: .45rem; min-width: 0; }
@@ -134,8 +138,32 @@ dialog {
 dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1rem; margin: 0; }
 dt { color: var(--muted); }
 dd { margin: 0; }
+.summary-stats dd {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
 dd, code { overflow-wrap: anywhere; }
 code { display: block; padding: .55rem .7rem; border-radius: .45rem; background: #eef4f1; }
+.draw-coordinates { display: grid; gap: .35rem; }
+.draw-coordinates:empty { display: none; }
+.draw-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  align-items: center;
+  gap: .5rem;
+  font-size: .875rem;
+  overflow-wrap: anywhere;
+}
+.draw-field select {
+  width: 100%;
+  padding: .35rem;
+  font: inherit;
+  color: inherit;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+}
 .plot { width: 100%; height: 215px; }
 .plot .js-plotly-plot { max-width: 100%; }
 

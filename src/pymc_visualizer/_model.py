@@ -2,6 +2,7 @@
 
 import math
 import operator
+import statistics
 
 import numpy as np
 from pytensor.compile.ops import ViewOp
@@ -149,25 +150,58 @@ def _distribution(var, names, role):
     }, chart
 
 
-def _preview_value(value):
-    # JavaScript parses JSON numbers as doubles. Keep larger integers exact.
-    if isinstance(value, int) and abs(value) >= 2**53:
-        return str(value)
-    if isinstance(value, float) and not math.isfinite(value):
-        return str(value)
-    return value if isinstance(value, str | int | float | bool) else str(value)
+def _numeric_summary(values):
+    if values.dtype.kind not in "biuf":
+        return None
+
+    finite = values[np.isfinite(values)].astype(np.float64, copy=False)
+    stats = {"count": int(finite.size), "excluded": int(values.size - finite.size)}
+    if not finite.size:
+        return {"stats": stats, "histogram": None}
+
+    low, high = float(finite.min()), float(finite.max())
+    # Center one-sided data before scaling to retain small differences on a large baseline.
+    origin = min(max(0.0, low), high)
+    span = max(high - origin, origin - low)
+    scaled = (finite - origin) / span if span else np.zeros_like(finite)
+    with np.errstate(over="ignore"):
+        std = float(scaled.std(ddof=1) * span) if finite.size > 1 else None
+    # Select the middle entries in their original units. Only their midpoint needs averaging.
+    middle = [(finite.size - 1) // 2, finite.size // 2]
+    finite.partition(middle)
+    stats.update(
+        mean=float(origin + scaled.mean() * span),
+        median=statistics.mean(map(float, finite[middle])),
+        std=std if std is not None and math.isfinite(std) else None,
+        min=low,
+        max=high,
+    )
+
+    if low == high:
+        histogram = {"x": [low], "y": [int(finite.size)]}
+    else:
+        bins = min(40, max(2, math.ceil(math.sqrt(finite.size))))
+        if values.dtype.kind in "biu" and high - low < 40 and max(abs(low), abs(high)) < 2**52:
+            edges = np.arange(low - 0.5, high + 1.5)
+        else:
+            fractions = np.linspace(0, 1, bins + 1)
+            edges = np.unique((1 - fractions) * low + fractions * high)
+        counts, _ = np.histogram(finite, bins=edges)
+        centers = edges[:-1] / 2 + edges[1:] / 2
+        histogram = {"x": centers.tolist(), "y": counts.tolist(), "width": np.diff(edges).tolist()}
+    return {"stats": stats, "histogram": histogram}
 
 
-def _data_preview(var, max_values):
+def _data_details(var, include_summary):
     op = var.owner.op if var.owner else None
     cast = isinstance(op, Elemwise) and isinstance(op.scalar_op, Cast)
     values = _stored_array(var.owner.inputs[0] if cast else var)
     if values is None:
-        return None, None, None
-    preview = values.flat[:max_values]
-    if cast:
-        preview = preview.astype(var.dtype, copy=False)
-    return values.shape, int(values.size), [_preview_value(value) for value in preview.tolist()]
+        return None, None
+    if not include_summary:
+        return values.shape, None
+    numeric = values.astype(var.dtype, copy=False) if cast else values
+    return values.shape, _numeric_summary(numeric)
 
 
 def describe_model(model, max_values):
@@ -204,9 +238,9 @@ def describe_model(model, max_values):
             if parent in names
         }
         edges.extend({"source": ids[parent], "target": ids[name]} for parent in sorted(parents))
-        shape, value_count, preview = None, None, None
+        shape, summary = None, None
         if role in {"Observed", "Data"}:
-            shape, value_count, preview = _data_preview(data_var, max_values)
+            shape, summary = _data_details(data_var, include_summary=max_values > 0)
         if shape is None and (static_shape := getattr(var.type, "shape", None)) is not None:
             shape = list(static_shape)
             for index, dim in enumerate(dims[: len(shape)]):
@@ -231,8 +265,7 @@ def describe_model(model, max_values):
                 "formula": formula,
                 "distribution": distribution,
                 "chart": chart,
-                "preview": preview,
-                "value_count": value_count,
+                "summary": summary,
             }
         )
 

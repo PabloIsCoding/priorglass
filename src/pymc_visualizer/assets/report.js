@@ -2,11 +2,11 @@
 
 const model = JSON.parse(document.getElementById("model-data").textContent);
 const colors = {
-  Free: "#00685f",
-  Observed: "#894822",
-  Deterministic: "#504b96",
-  Data: "#375671",
-  Potential: "#7c3867",
+  Free: "#005fcc",
+  Observed: "#aa4100",
+  Deterministic: "#6e35a6",
+  Data: "#087446",
+  Potential: "#b31b64",
 };
 const labels = {
   Free: "Free variable",
@@ -42,8 +42,8 @@ function section(title) {
   return element;
 }
 
-function description(parent, entries) {
-  const list = append(parent, "dl");
+function description(parent, entries, className) {
+  const list = append(parent, "dl", undefined, className);
   for (const [label, value] of entries) {
     append(list, "dt", label);
     append(list, "dd", value);
@@ -53,35 +53,137 @@ function description(parent, entries) {
 function renderChart(target, chart) {
   const histogram = chart.kind === "histogram";
   const mass = chart.kind === "mass";
+  const binned = chart.kind === "binned";
   const trace = {
     x: chart.x,
     y: chart.y,
-    type: histogram ? "histogram" : mass ? "bar" : "scatter",
+    type: histogram ? "histogram" : mass || binned ? "bar" : "scatter",
+    ...(binned && chart.width ? { width: chart.width } : {}),
     mode: "lines",
-    line: { color: "#00685f", width: 2.5 },
-    marker: { color: "#00685f" },
+    line: { color: chart.color ?? colors.Free, width: 2.5 },
+    marker: { color: chart.color ?? colors.Free },
   };
   const layout = {
     margin: { t: 10, r: 12, b: 45, l: 64 },
     font: { family: "system-ui, sans-serif", color: "#172f32" },
     xaxis: { title: { text: "Value" }, ...(mass ? { tickvals: [0, 1] } : {}) },
-    yaxis: { title: { text: histogram ? "Count" : mass ? "Probability" : "Density" } },
-    bargap: 0.1,
+    yaxis: { title: { text: histogram || binned ? "Count" : mass ? "Probability" : "Density" } },
+    bargap: binned && chart.width ? 0 : 0.1,
   };
-  Plotly.newPlot(target, [trace], layout, { responsive: true, displayModeBar: false });
+  Plotly.react(target, [trace], layout, { responsive: true, displayModeBar: false });
 }
 
-function clearChart() {
-  const plot = details.querySelector(".plot");
-  if (plot) Plotly.purge(plot);
+function clearCharts() {
+  for (const plot of details.querySelectorAll(".js-plotly-plot")) Plotly.purge(plot);
+}
+
+function drawSelector(parent, label, options) {
+  const field = append(parent, "label", undefined, "draw-field");
+  append(field, "span", label);
+  const select = append(field, "select");
+  select.setAttribute("aria-label", label);
+  options.forEach((text, index) => {
+    append(select, "option", text).value = String(index);
+  });
+  return select;
+}
+
+function showDraws(groups) {
+  const sources = Object.keys(groups);
+  const titles = { posterior: "Posterior draws", prior: "Prior draws" };
+  const panel = section(sources.length > 1 ? "Inference draws" : titles[sources[0]]);
+  const source = sources.length > 1
+    ? drawSelector(panel, "Draw source", sources.map(key => titles[key]))
+    : null;
+  const coordinates = append(panel, "div", undefined, "draw-coordinates");
+  const status = append(panel, "p", undefined, "muted");
+  status.setAttribute("role", "status");
+  const plot = append(panel, "div", undefined, "plot");
+  const selectedLabels = new Map();
+
+  function selectSource() {
+    const data = groups[sources[source?.selectedIndex ?? 0]];
+    coordinates.replaceChildren();
+    const selectors = data.axes.map(axis => {
+      const select = drawSelector(coordinates, axis.name, axis.labels);
+      const previous = axis.labels.indexOf(selectedLabels.get(axis.name));
+      if (previous !== -1) select.selectedIndex = previous;
+      selectedLabels.set(axis.name, axis.labels[select.selectedIndex]);
+      select.addEventListener("change", () => {
+        selectedLabels.set(axis.name, axis.labels[select.selectedIndex]);
+        selectCoordinate();
+      });
+      return select;
+    });
+    function selectCoordinate() {
+      // The exporter stores one sample series per coordinate in row-major order.
+      const row = selectors.reduce(
+        (index, select, dim) => index * data.axes[dim].labels.length + select.selectedIndex, 0,
+      );
+      const values = data.values[row].filter(Number.isFinite);
+      status.textContent = values.length
+        ? values.length + " of " + data.total + " draws shown"
+        : "No plottable draws at this coordinate.";
+      plot.hidden = values.length === 0;
+      if (values.length) {
+        renderChart(plot, { kind: "histogram", x: values });
+      } else if (plot.classList.contains("js-plotly-plot")) {
+        Plotly.purge(plot);
+      }
+    }
+
+    selectCoordinate();
+  }
+
+  source?.addEventListener("change", selectSource);
+  selectSource();
+}
+
+function showDataSummary(node) {
+  const summary = node.summary;
+  const histogram = section(node.role === "Observed" ? "Observed data" : "Data");
+  let plot;
+  if (summary?.histogram) {
+    plot = append(histogram, "div", undefined, "plot");
+  } else {
+    const message = summary ? "No finite values to plot." : "Summary unavailable.";
+    append(histogram, "p", message, "muted");
+  }
+  if (summary) {
+    const stats = summary.stats;
+    const metrics = [
+      ["Mean", stats.mean],
+      ["Median", stats.median],
+      ["Sample SD", stats.std],
+      ["Minimum", stats.min],
+      ["Maximum", stats.max],
+    ];
+    const magnitude = Math.max(...metrics.map(([, value]) => Math.abs(value ?? 0)));
+    const scientific = (magnitude > 0 && magnitude < 0.001) || magnitude >= 1e8;
+    const format = new Intl.NumberFormat(undefined, node.dtype?.startsWith("float") ? {
+      minimumFractionDigits: 3,
+      maximumFractionDigits: 3,
+      notation: scientific ? "scientific" : "standard",
+    } : { maximumFractionDigits: 6 });
+    const number = value => value == null ? "—" : format.format(value);
+    description(section("Summary statistics"), [
+      ["Count", stats.count.toLocaleString()],
+      ...(stats.excluded ? [["Non-finite", stats.excluded.toLocaleString()]] : []),
+      ...metrics.map(([label, value]) => [label, number(value)]),
+    ], "summary-stats");
+  }
+  return plot;
 }
 
 function showNode(node, trigger) {
   opener = trigger;
-  clearChart();
+  clearCharts();
   details.replaceChildren();
   document.getElementById("inspector-title").textContent = node.name;
-  document.getElementById("inspector-role").textContent = labels[node.role];
+  const role = document.getElementById("inspector-role");
+  role.textContent = labels[node.role];
+  role.style.color = colors[node.role];
+  const dataPlot = node.role === "Observed" || node.role === "Data" ? showDataSummary(node) : null;
   description(details, [
     ["Type", node.dtype ?? "Unavailable"],
     ["Shape", node.shape === null ? "Unavailable" : node.shape.length
@@ -113,31 +215,23 @@ function showNode(node, trigger) {
     append(dependencies, "p", parents.map(edge => nodes.get(edge.source).name).join(", "));
   }
 
-  let chart = node.chart;
-  let plot;
-  if (chart) plot = append(section("Prior distribution"), "div", undefined, "plot");
-  if (node.role === "Observed" || node.role === "Data") {
-    const preview = section(node.role === "Observed" ? "Observed data" : "Data");
-    if (node.preview === null) {
-      append(preview, "p", "Values unavailable", "muted");
-    } else {
-      append(preview, "p", node.preview.length + " of " + node.value_count + " values", "muted");
-      if (node.preview.length) append(preview, "code", JSON.stringify(node.preview));
-      const numbers = node.preview.filter(Number.isFinite);
-      if (node.role === "Observed" && numbers.length) {
-        chart = { kind: "histogram", x: numbers };
-        plot = append(section("Histogram of previewed observations"), "div", undefined, "plot");
-      }
-    }
-  }
   if (!inspector.open) inspector.show();
+  if (dataPlot) renderChart(dataPlot, {
+    kind: "binned", ...node.summary.histogram, color: colors[node.role],
+  });
+  const draws = model.draws?.[node.id];
+  if (draws) showDraws(draws);
+
+  if (node.chart) {
+    const plot = append(section("Prior distribution"), "div", undefined, "plot");
+    renderChart(plot, node.chart);
+  }
   inspector.scrollTop = 0;
-  if (chart) renderChart(plot, chart);
 }
 
 function closeInspector() {
   inspector.close();
-  clearChart();
+  clearCharts();
   opener?.focus();
 }
 

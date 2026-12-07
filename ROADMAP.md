@@ -5,18 +5,18 @@
 Use a tiny linear regression as the first fixture. Give it a data container `x`, free variables `alpha`, `beta` and `sigma`, a named deterministic `mu = alpha + beta * x`, and an observed Normal variable `y` with mean `mu` and scale `sigma`.
 
 - The exporter derives directed dependencies from PyMC's model graph and keeps stable IDs separate from the original variable names.
-- The inspector shows distribution families and their parameters, simple symbolic expressions, shapes, dimension names and bounded data previews.
-- The report packages [Cytoscape.js](https://js.cytoscape.org/) for layout, pan, zoom and node selection. [Plotly.js](https://plotly.com/javascript/getting-started/) renders charts for supported scalar priors and histograms of previewed observations.
+- The inspector shows distribution families and their parameters, simple symbolic expressions, shapes, dimension names, and summaries of data and observations.
+- The report packages [Cytoscape.js](https://js.cytoscape.org/) for layout, pan, zoom and node selection. [Plotly.js](https://plotly.com/javascript/getting-started/) renders charts for supported scalar priors and histograms of observations.
 
-**Acceptance check.** From an installed wheel, export the fixture before sampling and move the HTML to an empty directory. Open it from disk with the network disabled. Follow `beta → mu → y`. Click `mu` to read the regression formula and `y` to inspect its Normal likelihood and observed values. Verify that dismissing the popup returns to the graph.
+**Acceptance check.** From an installed wheel, export the fixture before sampling and move the HTML to an empty directory. Open it from disk with the network disabled. Follow `beta → mu → y`. Click `mu` to read the regression formula and `y` to inspect its histogram, summary statistics, and Normal likelihood. Verify that dismissing the popup returns to the graph.
 
 ## 2. Show distributions and observations
 
 Expand the supported prior families beyond Normal, HalfNormal, and Bernoulli. For parameters that depend on other variables, show the symbolic parameterization until values or draws are available.
 
-Accept an optional inference result for prior and posterior draws. Match draws by variable name and dimensions, and label their provenance. For arrays, let the reader select a coordinate before plotting. Bound the number of draws embedded in the report.
+The exporter accepts optional ArviZ `InferenceData` for prior and posterior draws. The inspector labels each source and exposes coordinate selectors for arrays. The [fitted regression example](examples/fitted_regression.py) writes both reports with a configurable draw limit.
 
-**Acceptance check.** Export the same model with and without draws. Its graph and symbolic likelihood appear in both files. The fitted export also shows a labeled posterior for `beta`. Verify the observation preview against the fixture and the plotted draws against the selected coordinate.
+**Acceptance check.** Export the same model with and without draws. Its graph and symbolic likelihood appear in both files. The fitted export also shows a labeled posterior for `beta`. Verify the observation summary against the fixture and the plotted draws against the selected coordinate.
 
 ## 3. Broaden model coverage and test the artifact
 

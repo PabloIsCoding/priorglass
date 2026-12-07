@@ -1,6 +1,6 @@
 # PyMC Visualizer
 
-Export a PyMC model to one HTML file you can open offline and share. The dependency graph fills the window. Click a node or use the searchable **Variables** menu to open its inspector. A regression mean shows its formula, and an observed likelihood shows its distribution and a preview of the response.
+Export a PyMC model to one HTML file you can open offline and share. The dependency graph fills the window. Click a node or use the searchable **Variables** menu to open its inspector. Data and observed variables show a histogram and summary statistics. Observed variables also show the likelihood details.
 
 ## Usage
 
@@ -16,15 +16,32 @@ with pm.Model() as model:
 path = export_html(model, "model.html")
 ```
 
-Open `model.html` in a browser. The exporter works before sampling and shows prior charts for scalar Normal, HalfNormal, and Bernoulli variables with constant parameters. Observed numeric values get a histogram of the exported preview. For symbolic likelihoods, the inspector shows parameter references. If the formula renderer encounters an unsupported operation, the variable remains in the graph and its inspector marks the formula as unavailable.
+Open `model.html` in a browser. The exporter works before sampling and shows prior charts for scalar Normal, HalfNormal, and Bernoulli variables with constant parameters. Data histograms and statistics use all finite entries across the variable's dimensions. For symbolic likelihoods, the inspector shows parameter references. If the formula renderer encounters an unsupported operation, the variable remains in the graph and its inspector marks the formula as unavailable.
 
-The HTML contains up to 50 raw entries per observed or data variable by default. Pass `max_values=0` to omit the raw entries when sharing a report. You can try the regression example after setting up the development environment.
+Pass `max_values=0` to omit data and observation summaries when sharing a report. You can try the regression example after setting up the development environment.
 
 ```sh
 uv run python examples/linear_regression.py
 ```
 
-The example writes `reports/linear_regression.html`. See the [roadmap](ROADMAP.md) for additional model coverage and inference draws.
+The example writes `reports/linear_regression.html`. See the [roadmap](ROADMAP.md) for planned model coverage.
+
+### Prior and posterior draws
+
+Pass the ArviZ `InferenceData` returned by PyMC as `idata`.
+
+```python
+idata = pm.sample(model=model)
+export_html(model, "fitted_model.html", idata=idata, max_draws=200)
+```
+
+Click a variable to see a histogram of its posterior or prior draws. If both are present, the inspector starts on the posterior and offers a source selector. Array variables have a selector for each dimension. The exporter matches variables by name, shape, and declared dimension names and uses the coordinate labels from the inference result.
+
+`max_draws` defaults to 500 per variable, group, and coordinate. When a group has more samples, the exporter takes evenly spaced draws across the flattened chains. Use zero to omit draws from the HTML. The example below generates before-and-after reports for the same regression. Click `beta` in the fitted report and switch between `length` and `width`.
+
+```sh
+uv run python examples/fitted_regression.py
+```
 
 ## Development
 
