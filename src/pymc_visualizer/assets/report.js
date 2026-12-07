@@ -16,6 +16,7 @@ const labels = {
   Potential: "Potential",
 };
 const nodes = new Map(model.nodes.map(node => [node.id, node]));
+const equationNames = mathLabels(model.nodes);
 const graphElement = document.getElementById("graph");
 const inspector = document.getElementById("inspector");
 const details = document.getElementById("details");
@@ -199,6 +200,48 @@ function showDataSummary(node) {
   return plot;
 }
 
+function showDistribution(node) {
+  const panel = section("Model distribution");
+  const { family, parameters } = node.distribution;
+  if (parameters?.length && parameters.every(parameter => !parameter.name.startsWith("Parameter "))) {
+    const args = parameters.map(parameter => mathRow(
+      mathIdentifier(greekNames.get(parameter.name) ?? parameter.name), mathOperator("="),
+      parameter.tree ? mathExpression(parameter.tree, equationNames) : mathOperator("?"),
+    ));
+    const text = parameters.map(parameter => parameter.name + "=" + (parameter.expression ?? "?"));
+    showEquation(panel,
+      mathRow(mathIdentifier(equationNames.get(node.id)), mathOperator("∼"), mathCall(family, args)),
+      node.name + " ~ " + family + "(" + text.join(", ") + ")",
+    );
+    const limitations = parameters.filter(parameter => parameter.note);
+    if (limitations.length) {
+      description(panel, limitations.map(parameter => [parameter.name, parameter.note]));
+    }
+    return;
+  }
+
+  append(panel, "p", family);
+  if (parameters?.length) {
+    description(panel, parameters.map(parameter =>
+      [parameter.name, parameter.expression ?? parameter.note ?? "Expression unavailable"]));
+  } else if (parameters === null) {
+    append(panel, "p", "Parameter expressions unavailable", "muted");
+  }
+}
+
+function showFormula(node) {
+  const panel = section(node.role === "Potential" ? "Log-probability contribution" : "Formula");
+  if (node.formula === null) {
+    append(panel, "p", node.formula_note ?? "Formula unavailable.", "muted");
+    return;
+  }
+  showEquation(panel, mathRow(
+    mathIdentifier(equationNames.get(node.id)),
+    mathOperator("="),
+    mathExpression(node.formula_tree, equationNames),
+  ), node.name + " = " + node.formula);
+}
+
 function showNode(node, trigger) {
   opener = trigger;
   clearCharts();
@@ -214,24 +257,8 @@ function showNode(node, trigger) {
       ? node.shape.map(size => size ?? "?").join(" × ") : "Scalar"],
     ...(node.dims.length ? [["Dimensions", node.dims.map(dim => dim ?? "—").join(", ")]] : []),
   ]);
-  if (node.distribution) {
-    const distribution = section("Model distribution");
-    append(distribution, "p", node.distribution.family);
-    if (node.distribution.parameters?.length) {
-      description(distribution, node.distribution.parameters.map(parameter =>
-        [parameter.name, parameter.expression ?? parameter.note ?? "Expression unavailable"]));
-    } else if (node.distribution.parameters === null) {
-      append(distribution, "p", "Parameter expressions unavailable", "muted");
-    }
-  }
-  if (node.role === "Deterministic" || node.role === "Potential") {
-    const formula = section("Formula");
-    if (node.formula === null) {
-      append(formula, "p", node.formula_note ?? "Formula unavailable.", "muted");
-    } else {
-      append(formula, "code", node.name + " = " + node.formula);
-    }
-  }
+  if (node.distribution) showDistribution(node);
+  if (node.role === "Deterministic" || node.role === "Potential") showFormula(node);
 
   const parents = model.edges.filter(edge => edge.target === node.id);
   if (parents.length) {

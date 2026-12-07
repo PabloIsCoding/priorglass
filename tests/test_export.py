@@ -115,8 +115,12 @@ def test_export_unsampled_regression(tmp_path):
     assert nodes["y"]["distribution"] == {
         "family": "Normal",
         "parameters": [
-            {"name": "mu", "expression": "mu"},
-            {"name": "sigma", "expression": "sigma"},
+            {"name": "mu", "expression": "mu", "tree": {"op": "ref", "id": nodes["mu"]["id"]}},
+            {
+                "name": "sigma",
+                "expression": "sigma",
+                "tree": {"op": "ref", "id": nodes["sigma"]["id"]},
+            },
         ],
     }
     assert nodes["y"]["chart"] is None
@@ -288,13 +292,23 @@ def test_hierarchical_graph_and_formula_coverage(tmp_path, hierarchical_model, p
     assert nodes["reshaped"]["formula"] is None
     assert nodes["reshaped"]["formula_note"] == "Unsupported operation: Reshape."
     assert nodes["custom"]["distribution"]["parameters"] == [
-        {"name": "Parameter 1", "expression": "offset"}
+        {
+            "name": "Parameter 1",
+            "expression": "offset",
+            "tree": {"op": "ref", "id": nodes["offset"]["id"]},
+        },
     ]
     assert probability_name not in report
     observed = nodes["observed"]
     assert observed["distribution"] == {
         "family": "Bernoulli",
-        "parameters": [{"name": "p", "expression": probability_name}],
+        "parameters": [
+            {
+                "name": "p",
+                "expression": probability_name,
+                "tree": {"op": "ref", "id": nodes[probability_name]["id"]},
+            }
+        ],
     }
     assert observed["summary"]["histogram"]["y"] == [2, 3]
 
@@ -333,3 +347,85 @@ def test_sum_formulas_preserve_dtype_overrides(tmp_path):
     assert nodes["float_count_total"]["formula"] == (
         "sum(counts, axis=(0,), dtype='float64', acc_dtype='float64')"
     )
+    assert nodes["float_count_total"]["formula_tree"]["options"] == {
+        "axis": [0],
+        "dtype": "float64",
+        "acc_dtype": "float64",
+    }
+
+
+def test_matrix_expression_preserves_order_and_shape(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", [[1, 2], [3, 4], [5, 6]])
+        beta = pm.Normal("beta", shape=2)
+        column = pm.Normal("column", shape=(2, 1))
+        pm.Deterministic("mu", x @ beta)
+        pm.Deterministic("row", beta[None, :])
+        pm.Deterministic("transposed", x.dimshuffle(tuple(np.argsort([1, 0]))))
+        pm.Deterministic("squeezed", (x @ column.dimshuffle(0, "x")).squeeze(axis=1))
+    report = export_html(model, tmp_path / "matrix.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    assert nodes["mu"]["formula"] == "x @ beta"
+    assert nodes["mu"]["formula_tree"] == {
+        "op": "matmul",
+        "args": [{"op": "ref", "id": nodes[name]["id"]} for name in ("x", "beta")],
+    }
+    assert nodes["row"]["formula_tree"]["options"] == {"order": ["x", 0]}
+    assert nodes["transposed"]["formula"] == "dimshuffle(x, order=(1, 0))"
+    assert nodes["transposed"]["formula_tree"]["options"] == {"order": [1, 0]}
+    assert nodes["squeezed"]["formula"] == (
+        "dimshuffle(x @ dimshuffle(column, order=(0, 'x')), order=(0,))"
+    )
+
+
+def test_distribution_equations_preserve_singleton_batch_axes(tmp_path):
+    with pm.Model() as model:
+        beta = pm.Normal("beta", shape=3)
+        pm.Normal("vector", mu=beta, sigma=1)
+        pm.Normal("row", mu=beta[None, :], sigma=1)
+        pm.Normal("observed_row", mu=beta[None, :], sigma=1, observed=[[1.0, 2.0, 3.0]])
+        observations = pm.Data("observations", [[1.0, 2.0, 3.0]])
+        pm.Normal("shared_row", mu=beta[None, :], sigma=1, observed=observations)
+
+    report = export_html(model, tmp_path / "distributions.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    vector_mean, vector_scale = nodes["vector"]["distribution"]["parameters"]
+    assert vector_mean["expression"] == "beta"
+    for name in ("row", "observed_row", "shared_row"):
+        assert nodes[name]["shape"] == [1, 3]
+        mean, scale = nodes[name]["distribution"]["parameters"]
+        assert mean["expression"] == "dimshuffle(beta, order=('x', 0))"
+        assert mean["tree"] == {
+            "op": "dimshuffle",
+            "args": [vector_mean["tree"]],
+            "options": {"order": ["x", 0]},
+        }
+        assert scale == vector_scale
+
+
+def test_distribution_equations_preserve_expanded_parameters_when_ranks_tie(tmp_path):
+    with pm.Model() as model:
+        beta = pm.Normal("beta", shape=3)
+        scale = pm.HalfNormal("scale", shape=3)
+        pm.Normal("row_scale", mu=beta, sigma=scale[None, :])
+        pm.Normal("row_mean", mu=beta[None, :], sigma=scale)
+
+    report = export_html(model, tmp_path / "distributions.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    for name in ("row_scale", "row_mean"):
+        assert nodes[name]["shape"] == [1, 3]
+        for parameter, label, source in zip(
+            nodes[name]["distribution"]["parameters"],
+            ("mu", "sigma"),
+            ("beta", "scale"),
+            strict=True,
+        ):
+            assert parameter == {
+                "name": label,
+                "expression": f"dimshuffle({source}, order=('x', 0))",
+                "tree": {
+                    "op": "dimshuffle",
+                    "args": [{"op": "ref", "id": nodes[source]["id"]}],
+                    "options": {"order": ["x", 0]},
+                },
+            }

@@ -1,0 +1,134 @@
+"use strict";
+
+const mathNamespace = "http://www.w3.org/1998/Math/MathML";
+const greekNames = new Map(Object.entries({
+  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", eta: "η",
+  theta: "θ", lambda: "λ", mu: "μ", nu: "ν", pi: "π", rho: "ρ", sigma: "σ",
+  tau: "τ", phi: "φ", omega: "ω",
+}));
+const mathInfix = {
+  add: ["+", 1], sub: ["−", 1], mul: ["·", 2], matmul: ["×", 2],
+};
+const nativeMath = typeof MathMLElement !== "undefined" && CSS.supports("math-style", "normal");
+
+function mathLabels(nodes) {
+  const preferred = names => greekNames.get(names) ?? names;
+  const counts = new Map();
+  for (const { name } of nodes) {
+    const label = preferred(name);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return new Map(nodes.map(({ id, name }) => {
+    const label = preferred(name);
+    return [id, counts.get(label) === 1 ? label : name];
+  }));
+}
+
+function mathElement(tag, children) {
+  const element = document.createElementNS(mathNamespace, tag);
+  element.append(...children);
+  return element;
+}
+
+function mathOperator(symbol) {
+  return mathElement("mo", [symbol]);
+}
+
+function mathIdentifier(label) {
+  return mathElement(/^[\p{L}][\p{L}\p{N}]*$/u.test(label) ? "mi" : "mtext", [label]);
+}
+
+function mathRow(...children) {
+  return mathElement("mrow", children);
+}
+
+function mathFence(items, left = "(", right = ")") {
+  return mathRow(mathOperator(left), ...items, mathOperator(right));
+}
+
+function mathList(items) {
+  return items.flatMap((item, index) => index ? [mathOperator(","), item] : [item]);
+}
+
+function mathCall(name, args) {
+  return mathRow(mathIdentifier(name), mathFence(mathList(args)));
+}
+
+function mathLiteral(text) {
+  const numeric = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i;
+  if (numeric.test(text)) return mathElement("mn", [text]);
+  if (text.startsWith("-") && numeric.test(text.slice(1))) {
+    return mathRow(mathOperator("−"), mathElement("mn", [text.slice(1)]));
+  }
+  return mathElement("mtext", [text]);
+}
+
+function mathOption(value) {
+  if (Array.isArray(value)) {
+    const items = mathList(value.map(mathOption));
+    if (value.length === 1) items.push(mathOperator(","));
+    return mathFence(items);
+  }
+  if (typeof value === "number") return mathLiteral(String(value));
+  return mathElement("mtext", [JSON.stringify(value)]);
+}
+
+function mathExpression(tree, names, minPrecedence = 0) {
+  const op = tree.op;
+  if (op === "ref") return mathIdentifier(names.get(tree.id));
+  if (op === "literal") {
+    const value = mathLiteral(tree.text);
+    return tree.text.startsWith("-") && minPrecedence >= 4 ? mathFence([value]) : value;
+  }
+  const render = (part, precedence = 0) => mathExpression(part, names, precedence);
+  const args = tree.args;
+  if (Object.hasOwn(mathInfix, op)) {
+    const [symbol, precedence] = mathInfix[op];
+    const parts = args.flatMap((arg, index) => index
+      ? [mathOperator(symbol), render(arg, precedence + 1)]
+      : [render(arg, precedence + 1)]);
+    return precedence < minPrecedence ? mathFence(parts) : mathRow(...parts);
+  }
+  if (op === "true_div") return mathElement("mfrac", args.map(arg => render(arg)));
+  if (op === "sqrt") return mathElement("msqrt", args.map(arg => render(arg)));
+  if (op === "pow") {
+    const power = mathElement("msup", [render(args[0], 4), render(args[1])]);
+    return minPrecedence >= 4 ? mathFence([power]) : power;
+  }
+  if (op === "index") {
+    const [base, ...indices] = args;
+    const items = indices.length ? mathList(indices.map(arg => render(arg))) : [mathFence([])];
+    // Fence a displayed fraction or radical when it is the entire indexed value.
+    const indexed = ["true_div", "sqrt"].includes(base.op)
+      ? mathFence([render(base)])
+      : render(base, 4);
+    return mathRow(indexed, mathFence(items, "[", "]"));
+  }
+  if (op === "slice") {
+    const parts = args[2] == null ? args.slice(0, 2) : args;
+    return mathRow(...parts.flatMap((part, index) => [
+      ...(index ? [mathOperator(":")] : []),
+      ...(part == null ? [] : [render(part)]),
+    ]));
+  }
+  const parameters = Object.entries(tree.options ?? {}).map(([label, value]) =>
+    mathRow(mathIdentifier(label), mathOperator("="), mathOption(value)));
+  return mathCall(op, [...args.map(arg => render(arg)), ...parameters]);
+}
+
+function showEquation(panel, equation, text) {
+  if (!nativeMath) {
+    append(panel, "code", text);
+    return;
+  }
+  const viewport = append(panel, "div", undefined, "equation");
+  viewport.tabIndex = 0;
+  viewport.setAttribute("role", "region");
+  viewport.setAttribute("aria-label", "Equation");
+  const math = mathElement("math", [equation]);
+  math.setAttribute("display", "block");
+  viewport.append(math);
+  const plain = append(panel, "details", undefined, "equation-text");
+  append(plain, "summary", "Plain text");
+  append(plain, "code", text);
+}

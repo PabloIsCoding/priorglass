@@ -174,3 +174,23 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
     max-height: min(47dvh, calc(100dvh - var(--control-height) - var(--inset) * 3));
   }
 }
+
+.equation {
+  min-width: 0;
+  overflow-x: auto;
+  padding: .5rem .65rem;
+  border-radius: .45rem;
+  background: #eef4f1;
+}
+.equation math {
+  width: max-content;
+  margin: 0;
+  font-size: 1.12rem;
+}
+.equation-text > summary {
+  width: fit-content;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: .85rem;
+}
+.equation-text code { margin-top: .35rem; }

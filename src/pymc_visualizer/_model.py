@@ -5,22 +5,13 @@ import operator
 import statistics
 
 import numpy as np
-from pytensor.compile.ops import ViewOp
 from pytensor.compile.sharedvalue import SharedVariable
 from pytensor.graph import ancestors
-from pytensor.scalar.basic import Cast, ScalarConstant
-from pytensor.tensor.basic import ScalarFromTensor, TensorFromScalar
-from pytensor.tensor.elemwise import DimShuffle, Elemwise
-from pytensor.tensor.math import Sum
-from pytensor.tensor.subtensor import (
-    AdvancedSubtensor,
-    AdvancedSubtensor1,
-    Subtensor,
-    get_idx_list,
-)
-from pytensor.tensor.type_other import MakeSlice, NoneTypeT, SliceConstant
+from pytensor.scalar.basic import Cast
+from pytensor.tensor.elemwise import Elemwise
 from pytensor.tensor.variable import TensorConstant
 
+from ._expressions import expression_text, inspect_expression, without_padding
 from ._prior import model_chart
 
 _PARAMETER_NAMES = {
@@ -32,13 +23,6 @@ _PARAMETER_NAMES = {
     "Poisson": ("mu",),
     "StudentT": ("nu", "mu", "sigma"),
     "Uniform": ("lower", "upper"),
-}
-_INFIX = {
-    "add": ("+", 1),
-    "sub": ("-", 1),
-    "mul": ("*", 2),
-    "true_div": ("/", 2),
-    "pow": ("**", 3),
 }
 
 
@@ -52,102 +36,36 @@ def _stored_array(var):
     return None
 
 
-def _without_padding(var):
-    """Drop leading singleton axes added for broadcasting."""
-    while var.owner and isinstance(op := var.owner.op, DimShuffle):
-        source = var.owner.inputs[0]
-        if tuple(op.new_order) != ("x",) * (var.ndim - source.ndim) + tuple(range(source.ndim)):
-            break
-        var = source
-    return var
+def _equation_parameters(op, raw_params, refs, shape):
+    core_dims = getattr(op, "ndims_params", None)
+    if shape is None or not core_dims or len(core_dims) != len(raw_params):
+        return raw_params
 
-
-def _index_expression(index, names, budget):
-    if index is None or isinstance(getattr(index, "type", None), NoneTypeT):
-        return "None"
-    if isinstance(index, int | np.integer):
-        return str(index)
-    if isinstance(index, SliceConstant):
-        index = index.data
-    elif getattr(index, "owner", None) and isinstance(index.owner.op, MakeSlice):
-        index = slice(*index.owner.inputs)
-    if isinstance(index, slice):
-        parts = [
-            ""
-            if value is None or isinstance(getattr(value, "type", None), NoneTypeT)
-            else _index_expression(value, names, budget)
-            for value in (index.start, index.stop, index.step)
-        ]
-        return ":".join(parts if parts[-1] else parts[:2])
-    return _expression(index, names, budget)
-
-
-def _expression(var, names, budget, min_precedence=0):
-    if not budget:
-        raise ValueError("Expression is too large")
-    budget.pop()
-    if var in names:
-        return names[var]
-    if isinstance(var, ScalarConstant):
-        return str(var.data)
-    if isinstance(var, TensorConstant):
-        if var.data.ndim == 0:
-            literal = str(var.data.item())
-            if literal.startswith("-") and min_precedence > _INFIX["pow"][1]:
-                return f"({literal})"
-            return literal
-        if var.data.size <= 8:
-            return f"array({var.data.tolist()!r})"
-        raise ValueError("Array literal exceeds the 8-entry display limit.")
-    if not var.owner:
-        raise ValueError("The expression references an unnamed input.")
-    op = var.owner.op
-    inputs = var.owner.inputs
-    if isinstance(op, ViewOp | ScalarFromTensor | TensorFromScalar):
-        return _expression(inputs[0], names, budget, min_precedence)
-    if isinstance(op, Subtensor | AdvancedSubtensor | AdvancedSubtensor1):
-        indices = get_idx_list(inputs, getattr(op, "idx_list", None))
-        subscripts = ", ".join(_index_expression(index, names, budget) for index in indices) or "()"
-        base = _expression(inputs[0], names, budget, min_precedence=4)
-        return f"{base}[{subscripts}]"
-    if isinstance(op, Sum):
-        (operand,) = inputs
-        args = [_expression(operand, names, budget)]
-        if op.axis is not None:
-            args.append(f"axis={op.axis!r}")
-        # PyTensor resolves the dtype defaults when it creates the Sum node.
-        default = Sum().make_node(operand).op
-        if op.dtype != default.dtype:
-            args.append(f"dtype={op.dtype!r}")
-        if op.acc_dtype != default.acc_dtype:
-            args.append(f"acc_dtype={op.acc_dtype!r}")
-        return f"sum({', '.join(args)})"
-    if isinstance(op, Elemwise):
-        op = str(op.scalar_op)
-        if op == "identity":
-            return _expression(inputs[0], names, budget, min_precedence)
-        operands = [arg if arg in names else _without_padding(arg) for arg in inputs]
-        if op in _INFIX:
-            symbol, precedence = _INFIX[op]
-            expression = f" {symbol} ".join(
-                _expression(arg, names, budget, precedence + 1) for arg in operands
+    params = [
+        without_padding(param, refs, min_ndim=ndim)
+        for param, ndim in zip(raw_params, core_dims, strict=True)
+    ]
+    batch_ndims = [param.ndim - ndim for param, ndim in zip(params, core_dims, strict=True)]
+    raw_batch_ndims = [param.ndim - ndim for param, ndim in zip(raw_params, core_dims, strict=True)]
+    omitted = max(raw_batch_ndims) - max(batch_ndims)
+    for axis, length in enumerate(shape[:omitted]):
+        if length in (1, None):
+            # Keep the parameter with the most batch axes and the least padding.
+            # On a tie, show the expanded inputs because the ranks cannot tell
+            # us which parameter supplied the singleton axis.
+            ranks = list(zip(raw_batch_ndims, batch_ndims, strict=True))
+            highest_rank = max(ranks)
+            if ranks.count(highest_rank) > 1:
+                return raw_params
+            index = ranks.index(highest_rank)
+            params[index] = without_padding(
+                raw_params[index], refs, min_ndim=raw_params[index].ndim - axis
             )
-            return f"({expression})" if precedence < min_precedence else expression
-        if op in {"exp", "log", "sqrt", "sin", "cos", "tanh", "neg", "sigmoid"}:
-            args = ", ".join(_expression(arg, names, budget) for arg in operands)
-            return f"{op}({args})"
-    operation = op if isinstance(op, str) else type(op).__name__
-    raise ValueError(f"Unsupported operation: {operation}.")
+            break
+    return params
 
 
-def _formula(var, names):
-    try:
-        return _expression(var, names, [None] * 100), None
-    except ValueError as error:
-        return None, str(error)
-
-
-def _distribution(var, names, root, dims, coords):
+def _distribution(var, refs, names, root, shape, dims, coords):
     node = var.owner
     if node is None:
         return None, None
@@ -159,17 +77,25 @@ def _distribution(var, names, root, dims, coords):
         raw_params = op.dist_params(node)
     except (NotImplementedError, ValueError):
         return {"family": family, "parameters": None}, None
-    params = [arg if arg in names else _without_padding(arg) for arg in raw_params]
+    params = _equation_parameters(op, raw_params, refs, shape)
     labels = _PARAMETER_NAMES.get(family, ())
     # An unfamiliar operator signature can still expose its inputs positionally.
     if len(labels) != len(params):
         labels = [f"Parameter {index}" for index in range(1, len(params) + 1)]
-    chart = model_chart(var, params, dims, coords) if root else None
+    chart = (
+        model_chart(var, [without_padding(arg, refs) for arg in raw_params], dims, coords)
+        if root
+        else None
+    )
     parameters = []
     for label, param in zip(labels, params, strict=True):
-        expression, note = _formula(param, names)
+        tree, note = inspect_expression(param, refs)
         parameters.append(
-            {"name": label, "expression": expression, **({"note": note} if note else {})}
+            {
+                "name": label,
+                "expression": expression_text(tree, names) if tree is not None else None,
+                **({"tree": tree} if tree is not None else {"note": note}),
+            }
         )
     return {"family": family, "parameters": parameters}, chart
 
@@ -237,6 +163,8 @@ def describe_model(model, max_values):
     names = {var: name for name, var in variables.items()}
     named_variables = frozenset(names)
     ids = {name: f"v{index}" for index, name in enumerate(variables)}
+    refs = {var: ids[name] for var, name in names.items()}
+    names_by_id = {node_id: name for name, node_id in ids.items()}
     roles = {
         var: role
         for role, variables_in_role in (
@@ -271,15 +199,17 @@ def describe_model(model, max_values):
                 coords = model.coords.get(dim)
                 if shape[index] is None and coords is not None:
                     shape[index] = len(coords)
-        formula, formula_note = None, None
+        tree, formula_note = None, None
         distribution = None
         chart = None
         if role in {"Deterministic", "Potential"}:
-            formula, formula_note = _formula(
-                var, {key: label for key, label in names.items() if key is not var}
+            tree, formula_note = inspect_expression(
+                var, {key: node_id for key, node_id in refs.items() if key is not var}
             )
         if role in {"Free", "Observed"}:
-            distribution, chart = _distribution(var, names, not parents, dims, model.coords)
+            distribution, chart = _distribution(
+                var, refs, names_by_id, not parents, shape, dims, model.coords
+            )
         nodes.append(
             {
                 "id": ids[name],
@@ -288,7 +218,8 @@ def describe_model(model, max_values):
                 "dtype": getattr(var, "dtype", None),
                 "dims": list(dims),
                 "shape": shape,
-                "formula": formula,
+                "formula": expression_text(tree, names_by_id) if tree is not None else None,
+                **({"formula_tree": tree} if tree is not None else {}),
                 **({"formula_note": formula_note} if formula_note else {}),
                 "distribution": distribution,
                 "chart": chart,

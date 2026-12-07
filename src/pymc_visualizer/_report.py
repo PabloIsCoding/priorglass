@@ -44,6 +44,7 @@ def export_html(
         cytoscape=_ASSETS.joinpath("vendor/cytoscape.min.js").read_text(encoding="utf-8"),
         plotly=chart_bundle,
         styles=_ASSETS.joinpath("report.css").read_text(encoding="utf-8"),
+        equations=_ASSETS.joinpath("equations.js").read_text(encoding="utf-8"),
         script=_ASSETS.joinpath("report.js").read_text(encoding="utf-8"),
     )
     output = Path(path)
