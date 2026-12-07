@@ -1,0 +1,20 @@
+# Python environments, bytecode and packaging
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+
+# Local checks
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local configuration and generated model reports
+.env
+.env.local
+/reports/
+.ipynb_checkpoints/
+node_modules/

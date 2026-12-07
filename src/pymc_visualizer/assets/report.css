@@ -1,0 +1,148 @@
+:root {
+  color-scheme: light;
+  font-family: Inter, system-ui, sans-serif;
+  color: #172f32;
+  background: #f1f5f3;
+  --paper: #fff;
+  --muted: #506568;
+  --border: #d3dedb;
+  --accent: #04645a;
+  --inset: .75rem;
+  --control-height: 2.5rem;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; overflow: hidden; }
+h2, h3, p { margin: 0; }
+ul { list-style: none; margin: 0; padding: 0; }
+.muted { color: var(--muted); font-size: .875rem; }
+button {
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+  padding: .45rem .65rem;
+}
+button:hover { background: #eaf5f1; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+#graph {
+  position: fixed;
+  inset: 0;
+  background: radial-gradient(circle, #cedbd7 1px, transparent 1px) #f8faf9;
+  background-size: 19px 19px;
+}
+#graph:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+#empty { position: fixed; inset: 50% 1rem auto; text-align: center; }
+
+.canvas-control {
+  position: fixed;
+  z-index: 1;
+  top: var(--inset);
+  min-height: var(--control-height);
+  font-size: .875rem;
+  box-shadow: 0 2px 6px #112c3414;
+}
+#variable-toggle { left: var(--inset); }
+.controls {
+  right: var(--inset);
+  display: flex;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+}
+.controls button { min-width: 2.25rem; border: 0; border-radius: 0; }
+.controls button + button { border-left: 1px solid var(--border); }
+.controls button:first-child { border-radius: .45rem 0 0 .45rem; }
+.controls button:last-child { border-radius: 0 .45rem .45rem 0; }
+
+#variable-panel, dialog {
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: .65rem;
+  color: inherit;
+  background: var(--paper);
+  box-shadow: 0 8px 32px #112c3426;
+}
+#variable-panel {
+  position: fixed;
+  inset: calc(var(--inset) * 2 + var(--control-height)) auto auto var(--inset);
+  width: min(21rem, calc(100vw - var(--inset) * 2));
+  max-height: calc(100dvh - var(--control-height) - var(--inset) * 3);
+  padding: .75rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#variable-filter {
+  width: 100%;
+  padding: .45rem .65rem;
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+}
+#model-count, #no-matches { margin: .55rem 0; }
+#variables { max-height: 46dvh; overflow: auto; overscroll-behavior: contain; }
+#variables li + li { margin-top: .25rem; }
+.variable {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.swatch {
+  display: inline-block;
+  width: .72rem;
+  height: .72rem;
+  border-radius: 50%;
+  flex: none;
+}
+.legend { display: flex; flex-wrap: wrap; gap: .35rem .7rem; margin-top: .65rem; }
+.legend li { display: flex; gap: .35rem; align-items: center; font-size: .8rem; }
+
+dialog {
+  position: fixed;
+  z-index: 2;
+  inset: calc(var(--inset) * 2 + var(--control-height)) var(--inset) auto auto;
+  width: min(25rem, calc(100vw - var(--inset) * 2));
+  max-height: calc(100dvh - var(--control-height) - var(--inset) * 3);
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.inspector-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 1.25rem;
+  background: var(--paper);
+  border-bottom: 1px solid var(--border);
+}
+#inspector-role { color: var(--accent); font-weight: 650; font-size: .875rem; }
+#inspector-title { overflow-wrap: anywhere; font-size: 1.25rem; }
+#details { display: grid; gap: 1.2rem; padding: 1rem 1.25rem 1.5rem; }
+#details section { display: grid; gap: .45rem; min-width: 0; }
+#details h3 { font-size: 1rem; }
+dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .35rem 1rem; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+dd, code { overflow-wrap: anywhere; }
+code { display: block; padding: .55rem .7rem; border-radius: .45rem; background: #eef4f1; }
+.plot { width: 100%; height: 215px; }
+.plot .js-plotly-plot { max-width: 100%; }
+
+@media (max-width: 620px) {
+  dialog {
+    inset: auto var(--inset) var(--inset);
+    width: auto;
+    max-height: min(47dvh, calc(100dvh - var(--control-height) - var(--inset) * 3));
+  }
+}

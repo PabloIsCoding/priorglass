@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:">
+  <title>PyMC model</title>
+  <style>$styles</style>
+</head>
+<body>
+  <main aria-label="Dependency graph">
+    <div id="graph" aria-label="Interactive dependency graph"></div>
+    <p id="empty" hidden>This model has no variables to display.</p>
+    <button type="button" class="canvas-control" id="variable-toggle" popovertarget="variable-panel">
+      Variables
+    </button>
+    <nav id="variable-panel" popover="auto" aria-label="Model variables">
+      <input id="variable-filter" type="search" aria-label="Filter variables"
+             placeholder="Filter variables" autocomplete="off" autofocus>
+      <p id="model-count" class="muted"></p>
+      <ul id="variables"></ul>
+      <p id="no-matches" class="muted" hidden>No matching variables.</p>
+      <ul class="legend" aria-label="Node types" id="legend"></ul>
+    </nav>
+    <div class="canvas-control controls" role="group" aria-label="Graph zoom">
+      <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+      <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+      <button type="button" id="fit">Fit graph</button>
+    </div>
+  </main>
+  <dialog id="inspector" aria-labelledby="inspector-title">
+    <div class="inspector-heading">
+      <div>
+        <p id="inspector-role"></p>
+        <h2 id="inspector-title"></h2>
+      </div>
+      <button type="button" id="close" autofocus>Close</button>
+    </div>
+    <div id="details"></div>
+  </dialog>
+  <script id="model-data" type="application/json">$payload</script>
+  <script>$cytoscape</script>
+  <script>/* $plotly_license */
+  $plotly</script>
+  <script>$script</script>
+</body>
+</html>

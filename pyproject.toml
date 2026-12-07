@@ -1,0 +1,29 @@
+[build-system]
+requires = ["uv_build>=0.13.13,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "pymc-visualizer"
+version = "0.1.0.dev0"
+description = "Explore a PyMC model in a standalone interactive HTML graph."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pymc>=5.23,<6",
+    "numpy>=1.26,<2.4", # The resolved Numba uses numpy.trapz.
+    "pytensor>=2.31,<3",
+    "arviz<1", # PyMC 5.23 imports arviz.concat.
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.11"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-config", "--strict-markers"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
