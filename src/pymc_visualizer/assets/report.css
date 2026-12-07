@@ -194,3 +194,18 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
   font-size: .85rem;
 }
 .equation-text code { margin-top: .35rem; }
+
+#inspector.relationship-expanded {
+  width: min(64rem, calc(100vw - var(--inset) * 2));
+}
+
+.relationship summary {
+  cursor: pointer;
+  margin-bottom: .6rem;
+}
+
+.relationship-controls { align-items: end; }
+.relationship-controls [hidden] { display: none; }
+.relationship-controls button { justify-self: start; }
+.relationship-plot { height: min(23rem, 55dvh); }
+.relationship-expanded .relationship-plot { height: min(42rem, 72dvh); }

@@ -142,16 +142,19 @@ def _numeric_summary(values):
     return {"stats": stats, "histogram": histogram}
 
 
-def _data_details(var, include_summary):
+def data_array(var):
     op = var.owner.op if var.owner else None
     cast = isinstance(op, Elemwise) and isinstance(op.scalar_op, Cast)
     values = _stored_array(var.owner.inputs[0] if cast else var)
-    if values is None:
+    return values.astype(var.dtype, copy=False) if cast and values is not None else values
+
+
+def _data_details(var, include_summary):
+    if (values := data_array(var)) is None:
         return None, None
     if not include_summary:
         return values.shape, None
-    numeric = values.astype(var.dtype, copy=False) if cast else values
-    return values.shape, _numeric_summary(numeric)
+    return values.shape, _numeric_summary(values)
 
 
 def describe_model(model, max_values):

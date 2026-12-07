@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–4 are complete. Milestone 5 builds on the structured PyTensor expressions used by the inspector.
+Milestones 1–5 are implemented. The relationship inspector evaluates supported PyTensor expressions over predictor grids.
 
 ## 1. Export one model end to end
 
@@ -67,3 +67,5 @@ For `y ~ Normal(μ(x), σ)`, the regression lines show uncertainty in `μ(x)`. A
 - Honor `max_draws` for all sample-based layers, including predictive outcomes. With `max_values=0`, require caller-specified domains for data axes and suppress data-derived overlays. Share grid values across targets that refer to the same relationship. Verify predictor rows against the inference dataset before attaching predictive outcomes, including coordinates and predictor values after a data update. Omit a layer when alignment cannot be established.
 
 **Acceptance.** Produce offline example HTML for scalar linear, two-feature linear and grouped logistic regressions. Include a regression embedded in a larger graph, an inline likelihood parameter, and a fixed nonlinear function with no draws. Use known, deliberately correlated coefficient tuples to check the plotted numbers, including a plane corner and a probability-scale slice. Test permuted feature coordinates, missing draws, invalid domains and both export limits. In Chromium exercise source, draw and group selection, expansion, and the WebGL fallback. Record report size and load time for 2D-only and 3D exports. Each milestone’s handoff should link a local example report and name the nodes to open.
+
+The installed-wheel Chromium check measured 1,836,598 bytes and 1,089 ms for its 2D curve fixture, and 5,614,614 bytes and 2,718 ms for its surface fixture.

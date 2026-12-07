@@ -1,5 +1,7 @@
 """Run explicitly with Playwright and the installed wheel."""
 
+import re
+
 import arviz as az
 import pymc as pm
 from playwright.sync_api import expect, sync_playwright
@@ -152,6 +154,12 @@ def test_offline_math_layout_and_fallback(tmp_path):
         page.keyboard.press("Escape")
         inspector = open_variable(page, "mu")
         expect(inspector.locator("math")).to_have_text(f"μ=alpha+{long_name}×β")
+        expect(
+            inspector.get_by_text(
+                "This plot needs sampled values for alpha and beta. "
+                "Export the report again with samples from the prior or from a fitted model."
+            )
+        ).to_be_visible()
         viewport = inspector.get_by_role("region", name="Equation")
         assert viewport.evaluate("el => el.scrollWidth > el.clientWidth")
         page.keyboard.press("Escape")
@@ -164,4 +172,175 @@ def test_offline_math_layout_and_fallback(tmp_path):
         inspector = open_variable(fallback, "mu")
         expect(inspector.locator("code")).to_be_visible()
         expect(inspector.locator("code")).to_have_text(f"mu = alpha + {long_name} @ beta")
+        browser.close()
+
+
+def test_offline_relationship_plots(tmp_path):
+    with pm.Model(coords={"group": ["north", "south"]}) as grouped:
+        x = pm.Data("x", [-2.0, 0.0, 2.0])
+        group = pm.Data("group_index", [0, 1, 1])
+        intercept = pm.Normal("intercept", dims="group")
+        slope = pm.Normal("slope")
+        p = pm.Deterministic("probability", pm.math.sigmoid(intercept[group] + slope * x))
+        pm.Bernoulli("observed", p=p, observed=[0, 0, 1])
+    draws = az.from_dict(
+        posterior={"intercept": [[[0.0, 1.0]]], "slope": [[1.0]]},
+        prior={"intercept": [[[2.0, -1.0]]], "slope": [[-2.0]]},
+        posterior_predictive={"observed": [[[0, 0, 1]]]},
+        constant_data={"x": [-2.0, 0.0, 2.0], "group_index": [0, 1, 1]},
+        coords={"group": ["north", "south"]},
+        dims={"intercept": ["group"]},
+    )
+    lines = export_html(grouped, tmp_path / "curves.html", idata=draws, include_predictive=True)
+    with pm.Model(coords={"feature": ["length", "width"]}) as matrix:
+        x = pm.Data("features", [[1.0, 2.0], [5.0, 6.0]], dims=(None, "feature"))
+        beta = pm.Normal("beta", dims="feature")
+        alpha = pm.Normal("alpha")
+        pm.Deterministic("mu", alpha + x @ beta)
+    draws = az.from_dict(
+        posterior={"beta": [[[1.0, 2.0], [3.0, 4.0]]], "alpha": [[1.0, 2.0]]},
+        coords={"feature": ["length", "width"]},
+        dims={"beta": ["feature"]},
+    )
+    surface = export_html(matrix, tmp_path / "surfaces.html", idata=draws)
+    assert surface.stat().st_size > lines.stat().st_size
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            args=[
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--enable-unsafe-swiftshader",
+            ]
+        )
+        requests = []
+        errors = []
+        for report, target in ((lines, "probability"), (surface, "mu")):
+            requests.clear()
+            errors.clear()
+            page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+            page.on("request", lambda request: requests.append(request.url))
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.on(
+                "console",
+                lambda msg: errors.append(msg.text) if msg.type == "error" else None,
+            )
+            page.goto(report.as_uri())
+            duration = page.evaluate("performance.getEntriesByType('navigation')[0].loadEventEnd")
+            print(f"{report.name}: {report.stat().st_size:,} bytes, {duration:.0f} ms to load")
+            inspector = open_variable(page, target)
+            inspector.get_by_text("Open relationship plot", exact=True).click()
+            plot = inspector.locator(".relationship-plot")
+            expect(plot).to_have_class(re.compile("js-plotly-plot"))
+            if report == lines:
+                status = inspector.get_by_role("status").filter(has_text="functions")
+                expect(status).to_have_text("Posterior functions · 1 of 1 draws retained")
+                first = plot.evaluate("el => el.data[0].y[40]")
+                inspector.get_by_role("combobox", name="group_index").select_option(label="south")
+                assert first == 0.5
+                assert plot.evaluate("el => el.data[0].y[40]") > first
+                ranges = plot.evaluate("el => [el.layout.xaxis.range, el.layout.yaxis.range]")
+                inspector.get_by_role("combobox", name="Function source").select_option(
+                    label="Prior functions"
+                )
+                expect(status).to_have_text("Prior functions · 1 of 1 draws retained")
+                assert (
+                    plot.evaluate("el => [el.layout.xaxis.range, el.layout.yaxis.range]") == ranges
+                )
+                expand = inspector.get_by_role("button", name="Expand plot")
+                original_width = inspector.bounding_box()["width"]
+                expand.click()
+                expect(inspector.get_by_role("button", name="Shrink plot")).to_have_attribute(
+                    "aria-expanded", "true"
+                )
+                assert inspector.bounding_box()["width"] > original_width
+                page.keyboard.press("Escape")
+                outcomes = open_variable(page, "observed")
+                outcomes.get_by_text("Open relationship plot", exact=True).click()
+                outcomes.get_by_role("combobox", name="Predictive outcomes").select_option(
+                    label="Posterior predictive"
+                )
+                expect(outcomes.get_by_role("status")).to_contain_text(
+                    "Predictive outcomes · 1 of 1 draws"
+                )
+                assert outcomes.locator(".relationship-plot").evaluate(
+                    "el => el.data.at(-1).y"
+                ) == [0]
+            else:
+                expect(plot.locator("canvas").first).to_be_visible()
+                assert plot.evaluate("el => el.data[0].z[0][0]") == 6
+                inspector.get_by_role("combobox", name="Surface draw").select_option(label="2")
+                assert plot.evaluate("el => el.data[0].z[0][0]") == 13
+                inspector.get_by_role("combobox", name="View").select_option(label="2D slice")
+                inspector.get_by_role("combobox", name="width").select_option(label="2")
+                assert plot.evaluate("el => el.data.map(trace => trace.y[0])") == [6, 13]
+            assert requests == [report.as_uri()]
+            assert not errors, errors
+            page.close()
+
+        fallback = browser.new_page(offline=True)
+        fallback.add_init_script("""
+            const original = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+              return type.includes("webgl") ? null : original.call(this, type, ...args);
+            };
+        """)
+        fallback.goto(surface.as_uri())
+        inspector = open_variable(fallback, "mu")
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        expect(inspector.get_by_text("Surface unavailable. Showing a 2D slice.")).to_be_visible()
+        inspector.get_by_role("combobox", name="width").select_option(label="2")
+        assert inspector.locator(".relationship-plot").evaluate(
+            "el => el.data.map(trace => trace.y[0])"
+        ) == [6, 13]
+        browser.close()
+
+
+def test_offline_predictive_only_surface_preserves_outcome_axis(tmp_path):
+    with pm.Model() as model:
+        length = pm.Data("length", [0.0, 1.0, 2.0])
+        width = pm.Data("width", [0.0, 0.3, 3.0])
+        b = pm.Normal("b")
+        pm.Normal("y", mu=length + b * width, observed=[0.0, 1.0, 2.0])
+    draws = az.from_dict(
+        posterior_predictive={"y": [[[1.0, 2.0, 3.0], [3.0, 5.0, 4.0]]]},
+        constant_data={"length": [0.0, 1.0, 2.0], "width": [0.0, 0.3, 3.0]},
+    )
+    report = export_html(model, tmp_path / "predictive.html", idata=draws, include_predictive=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+        )
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "y")
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        expect(
+            inspector.get_by_role("combobox", name="View").locator("option:checked")
+        ).to_have_text("3D")
+        inspector.get_by_role("combobox", name="Predictive outcomes").select_option(
+            label="Posterior predictive"
+        )
+        plot = inspector.locator(".relationship-plot")
+        expect(plot.locator("canvas").first).to_be_visible()
+        assert plot.evaluate("el => el._fullData[0].type") == "scatter3d"
+        assert plot.evaluate("el => Array.from(el._fullData[0].z)") == [2.0, 3.5, 3.5]
+
+        fallback = browser.new_page(offline=True)
+        fallback.add_init_script("""
+            const original = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function(type, ...args) {
+              return type.includes("webgl") ? null : original.call(this, type, ...args);
+            };
+        """)
+        fallback.goto(report.as_uri())
+        inspector = open_variable(fallback, "y")
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        inspector.get_by_role("combobox", name="Predictive outcomes").select_option(
+            label="Posterior predictive"
+        )
+        inspector.get_by_role("combobox", name="width").select_option(label="0.3")
+        assert inspector.locator(".relationship-plot").evaluate(
+            "el => Array.from(el._fullData[0].y)"
+        ) == [3.5]
         browser.close()

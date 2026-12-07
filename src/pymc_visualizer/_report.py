@@ -1,6 +1,7 @@
 """Build a standalone HTML report from a PyMC model."""
 
 import json
+from collections.abc import Mapping
 from importlib.resources import files
 from pathlib import Path
 from string import Template
@@ -10,6 +11,7 @@ from pymc import Model
 
 from ._draws import describe_draws
 from ._model import describe_model
+from ._relationships import describe_relationships
 
 _ASSETS = files("pymc_visualizer").joinpath("assets")
 
@@ -21,6 +23,8 @@ def export_html(
     max_values: int = 50,
     idata: InferenceData | None = None,
     max_draws: int = 500,
+    relationships: Mapping | None = None,
+    include_predictive: bool = False,
 ) -> Path:
     """Write an offline report and return its path.
 
@@ -29,15 +33,36 @@ def export_html(
     If supplied, `idata` adds prior and posterior
     draws for matching variables. `max_draws` caps the number per group and
     coordinate across all chains. Set it to zero to omit inference draws.
+    `relationships` overrides axes and fixed inputs for a deterministic name
+    or a (distribution variable, parameter) pair. Set `include_predictive`
+    to embed matched predictor locations and predictive outcome summaries.
     Existing files at `path` are overwritten.
     """
     description = describe_model(model, max_values)
     draws = describe_draws(description["nodes"], idata, max_draws)
     if draws:
         description["draws"] = draws
+    functions = describe_relationships(
+        model, description["nodes"], idata, max_draws, max_values, relationships, include_predictive
+    )
+    if functions:
+        description["relationships"] = functions
+    predictive_plots = {
+        target["plot"]
+        for targets in functions.get("targets", {}).values()
+        for target in targets
+        if target.get("predictive")
+    }
+    surfaces = any(
+        len(plot["axes"]) == 2
+        and not any(axis["discrete"] for axis in plot["axes"])
+        and (plot["sources"] or plot_id in predictive_plots)
+        for plot_id, plot in functions.get("plots", {}).items()
+    )
     payload = json.dumps(description, allow_nan=False).replace("<", "\\u003c")
     template = Template(_ASSETS.joinpath("report.html").read_text(encoding="utf-8"))
-    chart_bundle = _ASSETS.joinpath("vendor/plotly-cartesian.min.js").read_text(encoding="utf-8")
+    bundle = "plotly-strict.min.js" if surfaces else "plotly-cartesian.min.js"
+    chart_bundle = _ASSETS.joinpath("vendor", bundle).read_text(encoding="utf-8")
     report = template.substitute(
         plotly_license=_ASSETS.joinpath("vendor/plotly.LICENSE").read_text(encoding="utf-8"),
         payload=payload,
@@ -45,6 +70,7 @@ def export_html(
         plotly=chart_bundle,
         styles=_ASSETS.joinpath("report.css").read_text(encoding="utf-8"),
         equations=_ASSETS.joinpath("equations.js").read_text(encoding="utf-8"),
+        relationships=_ASSETS.joinpath("relationships.js").read_text(encoding="utf-8"),
         script=_ASSETS.joinpath("report.js").read_text(encoding="utf-8"),
     )
     output = Path(path)

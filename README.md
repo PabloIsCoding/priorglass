@@ -51,6 +51,32 @@ The example below exports once before sampling to demonstrate what the model alo
 uv run python examples/fitted_regression.py
 ```
 
+### Relationship plots
+
+Select a deterministic variable or a supported likelihood parameter and open **Relationship**. Each prior or posterior curve uses a joint draw of the input parameters. The plot recomputes deterministic intermediates over the displayed predictor grid. Fixed calculations such as `x**2` are available before sampling. The inspector identifies the inputs when joint draws are needed.
+
+Run `uv run python examples/relationship_regression.py` for `reports/linear_relationships.html` and `reports/grouped_relationships.html`. In the first, open `mu`, the inline mean on `y`, and `x_squared`. In the grouped report, open `log_odds` and `probability` and choose a group. For the two-feature regression, open `mu` in `reports/regression_after_fitting.html` and switch between a surface and a 2D slice.
+
+The exporter recognizes one or two numeric predictors, row-by-feature design matrices in matrix–vector products, grouped coefficients, and pointwise operations such as arithmetic, powers, logs, and sigmoid. Reductions over the observation axis are unavailable on a grid. Integer predictors use discrete settings. The report uses finite data ranges by default.
+
+You can select a slice with the `relationships` export option. Map a deterministic name or a `(variable, parameter)` pair to settings with `axes` and `fixed`. Each axis names a PyMC variable and can specify a feature coordinate and range. Fixed inputs use variable names or `(variable, feature)` pairs. This example varies the `length` column of the two-feature regression and fixes the `width` column.
+
+```python
+export_html(
+    model,
+    "length_slice.html",
+    idata=idata,
+    relationships={
+        "mu": {
+            "axes": [{"variable": "x", "feature": "length", "range": [-2, 2]}],
+            "fixed": {("x", "width"): 0.0},
+        },
+    },
+)
+```
+
+Give a range for each data axis when using `max_values=0`. Set `include_predictive=True` to embed locations for matching predictor rows and offer a **Predictive outcomes** overlay for Normal and Bernoulli likelihoods. The exporter checks data used by the likelihood against `idata.constant_data`. A fixed parameter must match its value in the saved draws used for the overlay. The overlay shows 90% intervals for Normal outcomes and the fraction of replicated ones for Bernoulli outcomes.
+
 ## Development
 
 Use Python 3.12 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/). Run these commands from the repository root.

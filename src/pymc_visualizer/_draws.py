@@ -7,7 +7,7 @@ from arviz import InferenceData
 from xarray import DataArray
 
 
-def _draw_payload(draws, node, limit):
+def draw_axes(draws, node):
     if "chain" not in draws.dims or "draw" not in draws.dims or draws.dtype.kind not in "biuf":
         return None
 
@@ -35,6 +35,10 @@ def _draw_payload(draws, node, limit):
         for expected, size in zip(shape, sizes, strict=True)
     ):
         return None
+    return axes
+
+
+def select_draws(draws, axes, limit):
 
     draws_per_chain = draws.sizes["draw"]
     total = draws.sizes["chain"] * draws_per_chain
@@ -50,7 +54,18 @@ def _draw_payload(draws, node, limit):
         chain=DataArray(indices // draws_per_chain, dims=sample_dim),
         draw=DataArray(indices % draws_per_chain, dims=sample_dim),
     )
-    raw = selected.transpose(*axes, sample_dim).values.reshape(-1, indices.size)
+    return total, selected.transpose(sample_dim, *axes).values
+
+
+def _draw_payload(draws, node, limit):
+    axes = draw_axes(draws, node)
+    if axes is None:
+        return None
+    selection = select_draws(draws, axes, limit)
+    if selection is None:
+        return None
+    total, samples = selection
+    raw = samples.reshape(samples.shape[0], -1).T
     numeric = raw.astype(np.float64, copy=False)
     valid = np.isfinite(numeric)
     if raw.dtype.kind in "iu" and raw.itemsize >= 8:

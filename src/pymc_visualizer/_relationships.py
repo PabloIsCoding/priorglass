@@ -1,0 +1,838 @@
+"""Evaluate supported model expressions on small grids using joint draws."""
+
+import ast
+import itertools
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import numpy as np
+from pytensor.compile.sharedvalue import SharedVariable
+from pytensor.graph import ancestors
+
+from ._draws import draw_axes, select_draws
+from ._model import data_array
+
+
+def _sigmoid(value):
+    return np.exp(-np.logaddexp(0, -np.asarray(value, dtype=float)))
+
+
+_POINTWISE = {
+    "add": np.add,
+    "sub": np.subtract,
+    "mul": np.multiply,
+    "true_div": np.true_divide,
+    "pow": np.power,
+    "neg": np.negative,
+    "log": np.log,
+    "exp": np.exp,
+    "sqrt": np.sqrt,
+    "sigmoid": _sigmoid,
+    "sin": np.sin,
+    "cos": np.cos,
+    "tanh": np.tanh,
+}
+_PARAMETERS = {
+    "Normal": ("mu",),
+    "StudentT": ("mu",),
+    "Bernoulli": ("p",),
+    "Binomial": ("p",),
+    "Poisson": ("mu",),
+}
+
+
+class _Unavailable(ValueError):
+    """The expression cannot be evaluated on the proposed grid."""
+
+
+class _NonFiniteData(_Unavailable):
+    """The model data cannot supply a numeric value for the plot."""
+
+
+def _constant(text):
+    if text.startswith("array(") and text.endswith(")"):
+        return np.asarray(ast.literal_eval(text[6:-1]))
+    if text in {"nan", "inf", "-inf"}:
+        return float(text)
+    return ast.literal_eval(text)
+
+
+def _node_ids(tree):
+    if tree["op"] == "ref":
+        yield tree["id"]
+    for arg in tree.get("args", ()):
+        if arg is not None:
+            yield from _node_ids(arg)
+
+
+def _number(value):
+    array = np.asarray(value)
+    if array.dtype.kind not in "biuf" or not np.isfinite(array).all():
+        raise ValueError("fixed inputs and domains must have finite numeric values")
+    if array.dtype.kind in "iu" and np.any(np.abs(array.astype(float)) >= 2**53):
+        raise ValueError("fixed inputs and domains must use exactly representable integers")
+    return array
+
+
+def _apply(op, args, values):
+    operands = [arg(values) for arg in args]
+    result = operands[0]
+    if len(operands) == 1:
+        return op(result)
+    for operand in operands[1:]:
+        result = op(result, operand)
+    return result
+
+
+@dataclass
+class _Axis:
+    node_id: str
+    column: int | None
+    label: str
+    values: np.ndarray
+    discrete: bool
+
+    def payload(self):
+        return {
+            "label": self.label,
+            "values": self.values.tolist(),
+            "discrete": self.discrete,
+        }
+
+
+class _Calculation:
+    def __init__(self, tree, graph):
+        self.graph = graph
+        self.refs = set()
+        self.pointwise = set()
+        self.matrices = {}
+        self.group_indices = {}
+        self.remaining = 400
+        self.evaluate = self._compile(tree, set())
+        if self.pointwise.intersection(self.matrices.keys() | self.group_indices.keys()):
+            raise _Unavailable("An input has multiple roles in this calculation.")
+
+    def _ref(self, node_id):
+        self.refs.add(node_id)
+        return lambda values: values[node_id]
+
+    def _compile(self, tree, active):
+        if not self.remaining:
+            raise _Unavailable("This calculation is too large to expand for a grid.")
+        self.remaining -= 1
+        op = tree["op"]
+        if op == "ref":
+            node_id = tree["id"]
+            node = self.graph[node_id]
+            if node["role"] == "Deterministic":
+                if node_id in active or "formula_tree" not in node:
+                    raise _Unavailable(f"Cannot evaluate {node['name']} on a grid.")
+                return self._compile(node["formula_tree"], active | {node_id})
+            if node["role"] not in {"Free", "Data"}:
+                raise _Unavailable(f"Cannot use {node['name']} as a grid input.")
+            self.pointwise.add(node_id)
+            return self._ref(node_id)
+        if op == "literal":
+            try:
+                value = _constant(tree["text"])
+            except (ValueError, SyntaxError) as error:
+                raise _Unavailable("A constant is unavailable for evaluation.") from error
+            return lambda values: value
+        args = tree["args"]
+        if op == "matmul":
+            left, right = args
+            if left["op"] != "ref" or self.graph[left["id"]]["role"] != "Data":
+                raise _Unavailable("A matrix product needs a data design matrix as its left input.")
+            right_node = self.graph[right["id"]] if right["op"] == "ref" else None
+            if right_node is not None and len(right_node["shape"] or []) != 1:
+                raise _Unavailable("A matrix product needs one coefficient per feature.")
+            self.matrices.setdefault(left["id"], []).append(right_node)
+            matrix = self._ref(left["id"])
+            coefficients = self._compile(right, active)
+            return lambda values: np.matmul(matrix(values), coefficients(values))
+        if op == "index" and len(args) == 2:
+            base, index = args
+            if (
+                base["op"] == "ref"
+                and index["op"] == "ref"
+                and self.graph[base["id"]]["role"] in {"Free", "Deterministic"}
+                and self.graph[index["id"]]["role"] == "Data"
+            ):
+                self.group_indices.setdefault(index["id"], []).append(base["id"])
+                coefficient = self._compile(base, active)
+                group = self._ref(index["id"])
+                return lambda values: coefficient(values)[group(values)]
+            if index["op"] == "literal" and all(
+                self.graph[node_id]["role"] == "Free" for node_id in _node_ids(base)
+            ):
+                try:
+                    position = ast.literal_eval(index["text"])
+                except (ValueError, SyntaxError):
+                    position = None
+                if type(position) is int:
+                    operand = self._compile(base, active)
+                    return lambda values: np.asarray(operand(values))[position]
+        if op in _POINTWISE:
+            operands = [self._compile(arg, active) for arg in args]
+            return lambda values: _apply(_POINTWISE[op], operands, values)
+        raise _Unavailable(f"The operation {op} has no grid evaluation.")
+
+
+def _dimension(node, index):
+    return node["dims"][index] if index < len(node["dims"]) else None
+
+
+def _coordinates(node, index, length, coords):
+    labels = coords.get(_dimension(node, index))
+    if labels is None:
+        return tuple(range(length))
+    if len(labels) != length:
+        raise _Unavailable(f"Coordinate length does not match {node['name']}.")
+    return tuple(labels)
+
+
+def _source_samples(dataset, node, coords, limit, feature_dim=None, *, match=None):
+    if dataset is None or node["name"] not in dataset.data_vars:
+        return None
+    array = dataset[node["name"]]
+    axes = draw_axes(array, node)
+    if axes is None:
+        return None
+    for index, axis in enumerate(axes):
+        dimension = _dimension(node, index)
+        if dimension is None and feature_dim is not None:
+            # Unnamed coefficients are positional unless the inference data
+            # supplies feature labels. They must match the design matrix.
+            if axis == feature_dim or array.get_index(axis).tolist() != list(
+                range(array.sizes[axis])
+            ):
+                dimension = feature_dim
+        labels = coords.get(dimension)
+        if labels is None:
+            continue
+        source = array.get_index(axis)
+        if not source.is_unique or len(labels) != len(source):
+            return None
+        positions = source.get_indexer(list(labels))
+        if (positions < 0).any() or len(set(positions)) != len(positions):
+            return None
+        array = array.isel({axis: positions})
+    if any(not array.get_index(dim).is_unique for dim in ("chain", "draw")):
+        return None
+    if match is not None:
+        # Match predictive draw labels before applying the same thinning to both arrays.
+        for dim in ("chain", "draw"):
+            positions = array.get_index(dim).get_indexer(match.get_index(dim))
+            if (positions < 0).any():
+                return None
+            array = array.isel({dim: positions})
+    return select_draws(array, axes, limit)
+
+
+def _axis_values(column, domain, discrete, count, label):
+    if domain is None:
+        finite = column[np.isfinite(column)] if column is not None else []
+        if not len(finite):
+            raise _Unavailable(f"Supply a finite range for {label}.")
+        low, high = float(np.min(finite)), float(np.max(finite))
+    else:
+        bounds = _number(domain)
+        if bounds.shape != (2,) or bounds[0] > bounds[1]:
+            raise ValueError(f"{label} needs an ordered pair of finite range bounds")
+        low, high = map(float, bounds)
+    if discrete:
+        if max(abs(low), abs(high)) >= 2**53:
+            raise _Unavailable(f"Integer settings for {label} exceed the exact plotting range.")
+        if domain is None:
+            positions = np.unique(finite)
+        else:
+            if not (low.is_integer() and high.is_integer()) or high - low >= count:
+                raise ValueError(f"{label} needs a range of at most {count} integer settings")
+            positions = np.arange(int(low), int(high) + 1)
+        if len(positions) > count:
+            raise _Unavailable(f"Supply a smaller range for discrete predictor {label}.")
+        return positions
+    if low == high:
+        return np.array([low])
+    fractions = np.linspace(0, 1, count)
+    return np.unique((1 - fractions) * low + fractions * high)
+
+
+class _Grid:
+    def __init__(self, calculation, model, graph, settings, allow_data, coords):
+        self.calculation = calculation
+        self.graph = graph
+        self.coords = coords
+        self.data = {}
+        self.fixed = {}
+        self.fixed_labels = {}
+        self.matrix_columns = {}
+        self.coefficient_dims = {}
+        self.row_inputs = {}
+        self.group_id = None
+        self.group_values = [(None, None)]
+        self.unresolved = []
+        self.axes = []
+        if not isinstance(settings, Mapping) or set(settings) - {"axes", "fixed"}:
+            raise ValueError("each relationship override accepts axes and fixed")
+        self.axis_specs = settings.get("axes")
+        if self.axis_specs is not None and not isinstance(self.axis_specs, (tuple, list)):
+            raise ValueError("relationship axes must be a sequence")
+        fixed = settings.get("fixed", {})
+        if not isinstance(fixed, Mapping):
+            raise ValueError("relationship fixed inputs must be a mapping")
+        self._configure_inputs(model, fixed, allow_data)
+        self._configure_axes(fixed, allow_data)
+        self._configure_group(allow_data)
+        lengths = {array.shape[0] for array in self.row_inputs.values()}
+        dims = {
+            _dimension(graph[node_id], 0)
+            for node_id in self.row_inputs
+            if _dimension(graph[node_id], 0) is not None
+        }
+        if len(lengths) > 1 or len(dims) > 1:
+            raise _Unavailable("Predictors must share an observation axis.")
+        self.rows = next(iter(lengths), None)
+        self.row_dim = next(iter(dims), None)
+
+    def _configure_inputs(self, model, fixed, allow_data):
+        graph = self.graph
+        for node_id in sorted(self.calculation.refs):
+            node = graph[node_id]
+            name = node["name"]
+            if node["role"] == "Free":
+                if name in fixed:
+                    value = _number(fixed[name])
+                    shape = node["shape"]
+                    if (
+                        shape is None
+                        or value.ndim != len(shape)
+                        or any(
+                            size not in (None, actual)
+                            for size, actual in zip(shape, value.shape, strict=True)
+                        )
+                    ):
+                        raise ValueError(f"fixed value for {name} has the wrong shape")
+                    self.fixed[node_id] = value
+                    self.fixed_labels[name] = value.tolist()
+                else:
+                    self.unresolved.append(node_id)
+                continue
+            array = data_array(model.named_vars[name])
+            if array is None or array.dtype.kind not in "biuf":
+                raise _Unavailable(f"{name} is unavailable as numeric data.")
+            self.data[node_id] = array
+            if array.ndim:
+                self.row_inputs[node_id] = array
+            if name in fixed:
+                value = _number(fixed[name])
+                if node_id in self.calculation.matrices or value.ndim:
+                    raise ValueError(f"fix {name} with a scalar value per predictor or feature")
+                self.fixed[node_id] = value[()]
+                self.fixed_labels[name] = value.item()
+            elif array.ndim == 0:
+                if not allow_data:
+                    raise _Unavailable(f"Supply a fixed value for {name}.")
+                if not np.isfinite(array):
+                    raise _NonFiniteData(f"{name} needs a finite value to draw this plot.")
+                self.fixed[node_id] = array[()]
+                self.fixed_labels[name] = array.item()
+            elif node_id in self.calculation.matrices:
+                if array.ndim != 2 or not array.shape[1]:
+                    raise _Unavailable(f"{name} must have rows and feature columns.")
+                width = array.shape[1]
+                dim = _dimension(node, 1)
+                for coefficient in self.calculation.matrices[node_id]:
+                    if coefficient is None:
+                        continue
+                    if coefficient["shape"][0] not in (None, width):
+                        raise _Unavailable(f"Coefficient shape does not match {name}.")
+                    coefficient_dim = _dimension(coefficient, 0)
+                    if dim is not None and coefficient_dim is not None and dim != coefficient_dim:
+                        raise _Unavailable(f"Coefficient coordinates do not match {name}.")
+                    if dim is not None and coefficient["role"] == "Free":
+                        previous = self.coefficient_dims.setdefault(coefficient["id"], dim)
+                        if dim != previous:
+                            raise _Unavailable("A coefficient has conflicting feature axes.")
+                self.matrix_columns[node_id] = _coordinates(node, 1, width, self.coords)
+            elif array.ndim != 1:
+                raise _Unavailable(f"Cannot identify one predictor per row of {name}.")
+
+    def _configure_axes(self, fixed, allow_data):
+        candidates = {}
+        used_fixed = set()
+        names = {
+            entry["name"]: node_id
+            for node_id, entry in self.graph.items()
+            if node_id in self.calculation.refs
+        }
+        for name, node_id in names.items():
+            if node_id in self.fixed:
+                if name in fixed:
+                    used_fixed.add(name)
+                continue
+            if node_id in self.calculation.group_indices:
+                continue
+            if node_id in self.matrix_columns:
+                for column, coordinate in enumerate(self.matrix_columns[node_id]):
+                    key = (name, coordinate)
+                    if key in fixed:
+                        value = _number(fixed[key])
+                        if value.ndim:
+                            raise ValueError(f"fixed feature {coordinate} must be a scalar")
+                        self.fixed[node_id, column] = value[()]
+                        self.fixed_labels[f"{name}[{coordinate}]"] = value.item()
+                        used_fixed.add(key)
+                    else:
+                        candidates[key] = (node_id, column, str(coordinate))
+            elif node_id in self.data:
+                candidates[name] = (node_id, None, name)
+        if set(fixed) - used_fixed:
+            raise ValueError("fixed input is outside this relationship or feature coordinates")
+
+        if self.axis_specs is None:
+            domains = {key: None for key in candidates}
+        else:
+            domains = {}
+            for spec in self.axis_specs:
+                if (
+                    not isinstance(spec, Mapping)
+                    or "variable" not in spec
+                    or set(spec) - {"variable", "feature", "range"}
+                ):
+                    raise ValueError("each axis requires variable and accepts feature and range")
+                name = spec["variable"]
+                key = (name, spec["feature"]) if "feature" in spec else name
+                if key in domains:
+                    raise ValueError("relationship axes must be distinct")
+                if key not in candidates:
+                    node_id = names.get(name)
+                    if (
+                        key != name
+                        or node_id not in self.unresolved
+                        or self.graph[node_id]["shape"] != []
+                    ):
+                        raise ValueError(f"{key} is unavailable as a predictor axis")
+                    candidates[key] = (node_id, None, name)
+                    self.unresolved.remove(node_id)
+                domains[key] = spec.get("range")
+            if set(candidates) - domains.keys():
+                raise ValueError("supply fixed values for every remaining data predictor")
+        if not domains:
+            raise _Unavailable("Choose a predictor axis for this calculation.")
+        if len(domains) > 2:
+            raise _Unavailable("Choose one or two predictor axes and fix the remaining inputs.")
+        count = 81 if len(domains) == 1 else 25
+        for key, domain in domains.items():
+            node_id, column, label = candidates[key]
+            array = self.data.get(node_id)
+            if array is not None and column is not None:
+                array = array[:, column]
+            dtype = np.dtype(self.graph[node_id]["dtype"])
+            discrete = dtype.kind in "biu"
+            values = _axis_values(array if allow_data else None, domain, discrete, count, label)
+            if len(values) == 1 and len(domains) > 1:
+                self.fixed[node_id if column is None else (node_id, column)] = values[0]
+                self.fixed_labels[label] = values[0].item()
+            else:
+                self.axes.append(_Axis(node_id, column, label, values, discrete))
+        if not self.axes:
+            key = next(iter(domains))
+            node_id, column, label = candidates[key]
+            value = self.fixed.pop(node_id if column is None else (node_id, column))
+            self.fixed_labels.pop(label)
+            self.axes.append(_Axis(node_id, column, label, np.array([value]), False))
+
+    def _configure_group(self, allow_data):
+        for node_id, coefficient_ids in self.calculation.group_indices.items():
+            array = self.data[node_id]
+            if array.ndim != 1 or array.dtype.kind not in "iu":
+                raise _Unavailable("Group indices must be one integer per observation.")
+            label_sets = [
+                _coordinates(self.graph[key], 0, self.graph[key]["shape"][0], self.coords)
+                for key in coefficient_ids
+                if self.graph[key]["shape"]
+                and len(self.graph[key]["shape"]) == 1
+                and self.graph[key]["shape"][0] is not None
+            ]
+            if len(label_sets) != len(coefficient_ids) or any(
+                labels != label_sets[0] for labels in label_sets
+            ):
+                raise _Unavailable("Group coefficients must share a known coordinate axis.")
+            labels = label_sets[0]
+            if node_id in self.fixed:
+                value = self.fixed[node_id]
+                if value != int(value) or not 0 <= int(value) < len(labels):
+                    raise ValueError("fixed group index is outside the coefficient axis")
+                self.fixed[node_id] = int(value)
+                self.fixed_labels[self.graph[node_id]["name"]] = str(labels[int(value)])
+                continue
+            positions = np.unique(array) if allow_data else np.arange(len(labels))
+            if not len(positions) or (positions < 0).any() or (positions >= len(labels)).any():
+                raise _Unavailable("Group indices fall outside the coefficient coordinates.")
+            if self.group_id is not None:
+                raise _Unavailable("Fix additional group inputs to leave one group selector.")
+            self.group_id = node_id
+            self.group_values = [(int(pos), str(labels[pos])) for pos in positions]
+
+    def evaluate(self, sample, group):
+        bindings = {key: value for key, value in self.fixed.items() if isinstance(key, str)}
+        bindings.update(sample)
+        if self.group_id is not None:
+            bindings[self.group_id] = group
+        columns = {
+            node_id: np.array(
+                [self.fixed.get((node_id, index), 0) for index in range(len(labels))],
+                dtype=float,
+            )
+            for node_id, labels in self.matrix_columns.items()
+        }
+        bindings.update(columns)
+        values = []
+        with np.errstate(all="ignore"):
+            for point in itertools.product(*(axis.values for axis in reversed(self.axes))):
+                for axis, value in zip(self.axes, reversed(point), strict=True):
+                    if axis.column is None:
+                        bindings[axis.node_id] = value
+                    else:
+                        columns[axis.node_id][axis.column] = value
+                result = np.asarray(self.calculation.evaluate(bindings))
+                if result.ndim != 0 or result.dtype.kind not in "biuf":
+                    raise _Unavailable("The calculation must return one number at each setting.")
+                values.append(float(result) if np.isfinite(result) else None)
+        if len(self.axes) == 2:
+            width = len(self.axes[0].values)
+            return [values[index : index + width] for index in range(0, len(values), width)]
+        return values
+
+    def sources(self, idata, limit):
+        sources = {}
+        missing = set()
+        if not self.unresolved:
+            sources["model"] = {
+                "total": 1,
+                "values": [[self.evaluate({}, group) for group, _ in self.group_values]],
+            }
+            return sources, missing
+        for source in ("posterior", "prior"):
+            dataset = getattr(idata, source, None)
+            if not limit or dataset is None:
+                continue
+            samples = {}
+            total = 0
+            for node_id in self.unresolved:
+                node = self.graph[node_id]
+                selection = _source_samples(
+                    dataset, node, self.coords, limit, self.coefficient_dims.get(node_id)
+                )
+                if selection is None:
+                    missing.add(node["name"])
+                    continue
+                total, samples[node_id] = selection
+            if len(samples) != len(self.unresolved):
+                continue
+            values = [
+                [
+                    self.evaluate(dict(zip(samples, sample, strict=True)), group)
+                    for group, _ in self.group_values
+                ]
+                for sample in zip(*samples.values(), strict=True)
+            ]
+            sources[source] = {"total": total, "values": values}
+        if not sources and not missing:
+            missing.update(self.graph[key]["name"] for key in self.unresolved)
+        return sources, missing
+
+
+def _row_matches(dataset, node, values, coords):
+    if node["name"] not in dataset.data_vars:
+        return False
+    array = dataset[node["name"]]
+    scalar_dim = f"{node['name']}_dim_0"
+    if values.ndim == 0 and array.dims == (scalar_dim,):
+        # ArviZ's dict converter can store a scalar on a generated length-one axis.
+        if array.get_index(scalar_dim).tolist() == [0]:
+            array = array.isel({scalar_dim: 0}, drop=True)
+    if array.ndim != values.ndim:
+        return False
+    declared = {_dimension(node, index) for index in range(array.ndim)} - {None}
+    if not declared.issubset(array.dims):
+        return False
+    unnamed = iter(dim for dim in array.dims if dim not in declared)
+    dims = [_dimension(node, index) or next(unnamed) for index in range(array.ndim)]
+    array = array.transpose(*dims)
+    if not np.array_equal(array.values, values, equal_nan=True):
+        return False
+    return all(
+        array.get_index(dim).tolist() == list(_coordinates(node, index, length, coords))
+        for index, (dim, length) in enumerate(zip(dims, values.shape, strict=True))
+    )
+
+
+def _predictive_data_matches(grid, model, node, inputs):
+    observed = model.named_vars[node["name"]].owner
+    data_nodes = {
+        model.named_vars[entry["name"]]: entry
+        for entry in grid.graph.values()
+        if entry["role"] == "Data"
+    }
+    parameters = observed.op.dist_params(observed)
+    for var in ancestors(parameters, blockers=set(model.free_RVs) | data_nodes.keys()):
+        if var in data_nodes:
+            data_node = data_nodes[var]
+            values = data_array(var)
+            if values is None or not _row_matches(inputs, data_node, values, grid.coords):
+                return False
+            if (
+                values.ndim == 0
+                and data_node["id"] in grid.fixed
+                and values != grid.fixed[data_node["id"]]
+            ):
+                return False
+        elif isinstance(var, SharedVariable):
+            # Unnamed shared inputs have no matching entry in constant_data.
+            return False
+    return True
+
+
+def _fixed_draws_match(grid, draw_group, predictive_group, outcome, limit):
+    for key, value in grid.fixed.items():
+        if not isinstance(key, str) or grid.graph[key]["role"] != "Free":
+            continue
+        node = grid.graph[key]
+        # Use the saved predictive value when the prediction resampled this input.
+        source = predictive_group if node["name"] in predictive_group.data_vars else draw_group
+        samples = _source_samples(
+            source, node, grid.coords, limit, grid.coefficient_dims.get(key), match=outcome
+        )
+        if samples is None:
+            return False
+        _, values = samples
+        if values.shape[1:] != value.shape or not np.all(values == value):
+            return False
+    return True
+
+
+def _predictive_layers(grid, model, node, family, idata, limit):
+    inputs = getattr(idata, "constant_data", None)
+    if (
+        inputs is None
+        or grid.rows is None
+        or tuple(node["shape"] or ()) != (grid.rows,)
+        or any(axis.node_id not in grid.row_inputs for axis in grid.axes)
+        or family not in {"Normal", "Bernoulli"}
+        or not _predictive_data_matches(grid, model, node, inputs)
+    ):
+        return {}
+
+    locations = []
+    for axis in grid.axes:
+        values = grid.data[axis.node_id]
+        locations.append(values if axis.column is None else values[:, axis.column])
+    keep = np.logical_and.reduce([np.isfinite(values) for values in locations])
+    for key, value in grid.fixed.items():
+        if isinstance(key, tuple):
+            name, column = key
+            keep &= grid.data[name][:, column] == value
+        elif key in grid.row_inputs:
+            keep &= grid.data[key] == value
+    if not keep.any():
+        return {}
+    if grid.group_id is not None:
+        group_lookup = {position: index for index, (position, _) in enumerate(grid.group_values)}
+        groups = [group_lookup[int(value)] for value in grid.data[grid.group_id][keep]]
+    else:
+        groups = [0] * int(np.sum(keep))
+    layers = {}
+    for source in ("posterior", "prior"):
+        dataset = getattr(idata, source + "_predictive", None)
+        if dataset is None or node["name"] not in dataset.data_vars:
+            continue
+        outcome = dataset[node["name"]]
+        axes = draw_axes(outcome, node)
+        if (
+            axes is None
+            or len(axes) != 1
+            or any(not outcome.get_index(dim).is_unique for dim in ("chain", "draw"))
+        ):
+            continue
+        row_dim = _dimension(node, 0)
+        if row_dim is not None and grid.row_dim is not None and row_dim != grid.row_dim:
+            continue
+        row_labels = grid.coords.get(row_dim or grid.row_dim)
+        if row_labels is None:
+            row_labels = range(grid.rows)
+        if outcome.get_index(axes[0]).tolist() != list(row_labels):
+            continue
+        if not _fixed_draws_match(grid, getattr(idata, source, None), dataset, outcome, limit):
+            continue
+        selection = select_draws(outcome, axes, limit)
+        if selection is None:
+            continue
+        total, values = selection
+        keep_rows = np.flatnonzero(keep)
+        layer = {"total": total, "retained": len(values), "rows": []}
+        bernoulli = {}
+        for row, group in zip(keep_rows, groups, strict=True):
+            column = values[:, row]
+            finite = column[np.isfinite(column)]
+            if not len(finite):
+                continue
+            point = {"x": [float(axis[row]) for axis in locations], "group": group}
+            if family == "Bernoulli":
+                if not np.isin(finite, [0, 1]).all():
+                    continue
+                key = (tuple(point["x"]), group)
+                successes, trials = bernoulli.get(key, (0, 0))
+                bernoulli[key] = (successes + int(np.sum(finite)), trials + len(finite))
+                continue
+            else:
+                lo, mid, hi = np.quantile(finite, [0.05, 0.5, 0.95], method="linear")
+                if not np.isfinite([lo, mid, hi]).all():
+                    continue
+                point.update(value=float(mid), lower=float(lo), upper=float(hi))
+            layer["rows"].append(point)
+        layer["rows"].extend(
+            {"x": list(x), "group": group, "value": successes / trials}
+            for (x, group), (successes, trials) in bernoulli.items()
+        )
+        if layer["rows"]:
+            layers[source] = layer
+    return layers
+
+
+def _root_expression(tree, graph, overrides, option_key):
+    while tree["op"] == "ref":
+        node = graph[tree["id"]]
+        if "formula_tree" not in node:
+            break
+        if option_key is None and node["name"] in overrides:
+            option_key = node["name"]
+        tree = node["formula_tree"]
+    return tree, option_key
+
+
+def _validate_target(grid, node):
+    if grid.rows is None:
+        return
+    shape = node["shape"]
+    dim = _dimension(node, 0)
+    if shape is None or len(shape) != 1 or shape[0] not in (None, grid.rows):
+        raise _Unavailable("The model output must have one value per predictor row.")
+    if dim is not None and grid.row_dim is not None and dim != grid.row_dim:
+        raise _Unavailable("The outcome and predictors must share an observation dimension.")
+
+
+def _uses_data(tree, graph):
+    pending = list(_node_ids(tree))
+    visited = set()
+    while pending:
+        node_id = pending.pop()
+        node = graph[node_id]
+        if node["role"] == "Data":
+            return True
+        if node_id not in visited and "formula_tree" in node:
+            visited.add(node_id)
+            pending.extend(_node_ids(node["formula_tree"]))
+    return False
+
+
+def _target_expressions(nodes):
+    for node in nodes:
+        if node["role"] == "Deterministic" and "formula_tree" in node:
+            yield node, None, node["formula_tree"], None
+        distribution = node["distribution"]
+        if distribution is None:
+            continue
+        family = distribution["family"]
+        for param in distribution["parameters"] or ():
+            if param["name"] in _PARAMETERS.get(family, ()) and "tree" in param:
+                yield node, param["name"], param["tree"], family
+
+
+def _prediction_payload(grid, model, node, family, idata, limit):
+    try:
+        return _predictive_layers(grid, model, node, family, idata, limit)
+    except (ValueError, TypeError, IndexError, OverflowError, NotImplementedError):
+        # xarray may accept coordinates or data types that cannot be aligned to
+        # model rows. The model-function plot is independent of that layer.
+        return {}
+
+
+def describe_relationships(model, nodes, idata, max_draws, max_values, overrides, predictive):
+    graph = {node["id"]: node for node in nodes}
+    plots, targets, cache = {}, {}, {}
+    if overrides is not None and not isinstance(overrides, Mapping):
+        raise TypeError("relationships must map targets to their axis and fixed-input overrides")
+    overrides = overrides or {}
+    pending = set(overrides)
+    for node, param, tree, family in _target_expressions(nodes):
+        key = node["name"] if param is None else (node["name"], param)
+        tree, option_key = _root_expression(
+            tree, graph, overrides, key if key in overrides else None
+        )
+        settings = overrides.get(option_key, {})
+        pending.discard(key)
+        if option_key is None and not _uses_data(tree, graph):
+            continue
+
+        target = {"parameter": param}
+        cache_key = (json.dumps(tree, sort_keys=True), option_key)
+        try:
+            if cache_key in cache:
+                plot_id, grid = cache[cache_key]
+                _validate_target(grid, node)
+            else:
+                calculation = _Calculation(tree, graph)
+                grid = _Grid(calculation, model, graph, settings, max_values > 0, model.coords)
+                _validate_target(grid, node)
+                limit = min(max_draws, 8 if len(grid.axes) == 2 else 40)
+                sources, missing = grid.sources(idata, limit)
+                plot = {
+                    "axes": [axis.payload() for axis in grid.axes],
+                    "fixed": grid.fixed_labels,
+                    "groups": {
+                        "label": graph[grid.group_id]["name"],
+                        "values": [label for _, label in grid.group_values],
+                    }
+                    if grid.group_id
+                    else None,
+                    "sources": sources,
+                }
+                if not sources and not max_draws:
+                    plot["note"] = (
+                        "This report was exported without samples. To see the plot, "
+                        "export again with samples and set max_draws above 0."
+                    )
+                elif not sources:
+                    names = sorted(missing)
+                    parameters = " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+                    plot["note"] = (
+                        f"This plot needs sampled values for {parameters}. "
+                        "Export the report again with samples from the prior "
+                        "or from a fitted model."
+                    )
+                plot_id = f"relationship-{len(plots)}"
+                plots[plot_id] = plot
+                cache[cache_key] = plot_id, grid
+            target["plot"] = plot_id
+            if predictive and max_values > 0 and max_draws and node["role"] == "Observed":
+                layers = _prediction_payload(grid, model, node, family, idata, max_draws)
+                if layers:
+                    target["predictive"] = layers
+        except _NonFiniteData as error:
+            target["note"] = str(error)
+        except _Unavailable as error:
+            if key in overrides:
+                raise ValueError(f"{key}: {error}") from error
+            target["note"] = str(error)
+        except (ValueError, TypeError, IndexError, OverflowError) as error:
+            if key in overrides:
+                raise ValueError(f"{key}: {error}") from error
+            target["note"] = "Could not evaluate this calculation on a grid."
+
+        targets.setdefault(node["id"], []).append(target)
+    if pending:
+        raise ValueError(f"Unknown or unsupported relationship target {next(iter(pending))!r}")
+    return {"plots": plots, "targets": targets} if targets else {}

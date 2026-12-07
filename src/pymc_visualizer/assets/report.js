@@ -245,6 +245,7 @@ function showFormula(node) {
 function showNode(node, trigger) {
   opener = trigger;
   clearCharts();
+  inspector.classList.remove("relationship-expanded");
   details.replaceChildren();
   document.getElementById("inspector-title").textContent = node.name;
   const role = document.getElementById("inspector-role");
@@ -271,6 +272,9 @@ function showNode(node, trigger) {
     kind: "binned", ...node.summary.histogram, color: colors[node.role],
   });
   if (node.distribution && !parents.length) showModelChart(node);
+  for (const entry of model.relationships?.targets[node.id] ?? []) {
+    showRelationship(node, entry, model.relationships);
+  }
   const draws = model.draws?.[node.id];
   if (draws) showDraws(draws);
   inspector.scrollTop = 0;
