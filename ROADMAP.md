@@ -1,5 +1,7 @@
 # Roadmap
 
+Milestones 1 and 2 are complete. Milestone 3 is next.
+
 ## 1. Export one model end to end
 
 Use a tiny linear regression as the first fixture. Give it a data container `x`, free variables `alpha`, `beta` and `sigma`, a named deterministic `mu = alpha + beta * x`, and an observed Normal variable `y` with mean `mu` and scale `sigma`.
@@ -12,7 +14,7 @@ Use a tiny linear regression as the first fixture. Give it a data container `x`,
 
 ## 2. Show distributions and observations
 
-Expand the supported prior families beyond Normal, HalfNormal, and Bernoulli. For parameters that depend on other variables, show the symbolic parameterization until values or draws are available.
+Root variables show model density or probability mass before fitting, with shared or coordinate-specific marginal plots for arrays. For parameters that depend on other variables, the inspector shows the symbolic parameterization.
 
 The exporter accepts optional ArviZ `InferenceData` for prior and posterior draws. The inspector labels each source and exposes coordinate selectors for arrays. The [fitted regression example](examples/fitted_regression.py) writes both reports with a configurable draw limit.
 

@@ -207,3 +207,53 @@ def test_observation_used_as_predictor_and_name_ending_in_underscores(tmp_path):
         ("mu", "y"),
         ("response", "y"),
     }
+
+
+def test_root_distributions_before_and_after_fitting(tmp_path):
+    with pm.Model(coords={"feature": ["length", "width"]}) as model:
+        pm.Normal("beta", 0, 1, dims="feature")
+        pm.Normal("scaled", [0.0, 4.0], [1.0, 2.0], dims="feature")
+        pm.Normal("scalar", 0, 1)
+        pm.MvNormal("correlated", [0, 4], cov=[[1, 0.6], [0.6, 4]], dims="feature")
+        pm.Beta("fraction", 2, 1)
+        pm.Poisson("count", mu=2, observed=[0, 1, 3])
+        pm.Bernoulli("binary", p=[0.1, 0.9], dims="feature")
+        pm.Normal("hidden_parent", mu=pm.Normal.dist(), sigma=1)
+        pm.Flat("improper")
+        pm.CustomDist("custom", logp=lambda value: pm.logp(pm.Normal.dist(), value))
+    prior = az.from_dict(prior={"beta": np.zeros((1, 3, 2))}, dims={"beta": ["feature"]})
+    plain = payload(export_html(model, tmp_path / "plain.html").read_text())
+    fitted = payload(export_html(model, tmp_path / "fit.html", idata=prior).read_text())
+    nodes = {node["name"]: node for node in plain["nodes"]}
+    assert fitted["nodes"] == plain["nodes"]
+    assert fitted["draws"][nodes["beta"]["id"]]["prior"]["total"] == 3
+    normal = nodes["beta"]["chart"]
+    assert normal == nodes["scalar"]["chart"]
+    assert normal["kind"] == "density"
+    np.testing.assert_allclose(
+        normal["y"], np.exp(-np.square(normal["x"]) / 2) / np.sqrt(2 * np.pi)
+    )
+    for name in ("scaled", "correlated"):
+        chart = nodes[name]["chart"]
+        assert chart["axes"] == [{"name": "feature", "labels": ["length", "width"]}]
+        assert chart["indices"] == [0, 1]
+        assert chart["curves"][0] == normal
+        second = chart["curves"][1]
+        np.testing.assert_allclose(second["x"], 4 + 2 * np.array(normal["x"]))
+        np.testing.assert_allclose(second["y"], np.array(normal["y"]) / 2)
+    fraction = nodes["fraction"]["chart"]
+    np.testing.assert_allclose(fraction["y"], 2 * np.array(fraction["x"]))
+    count = nodes["count"]["chart"]
+    assert count["kind"] == "mass"
+    assert count["x"][:3] == [0, 1, 2]
+    assert count["y"][:3] == pytest.approx(np.exp(-2) * np.array([1, 2, 2]))
+    assert nodes["count"]["summary"]["stats"]["count"] == 3
+    binary = nodes["binary"]["chart"]
+    assert binary["curves"][1]["x"] == [0, 1]
+    assert binary["curves"][1]["y"] == pytest.approx([0.1, 0.9])
+    assert nodes["hidden_parent"]["chart"] is None
+    assert nodes["improper"]["chart"] is None
+    custom = nodes["custom"]["chart"]
+    np.testing.assert_allclose(
+        custom["y"], np.exp(-np.square(custom["x"]) / 2) / np.sqrt(2 * np.pi)
+    )

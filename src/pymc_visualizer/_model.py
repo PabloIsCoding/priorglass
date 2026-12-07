@@ -12,6 +12,8 @@ from pytensor.scalar.basic import Cast
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.variable import TensorConstant
 
+from ._prior import model_chart
+
 _PARAMETER_NAMES = {
     "Bernoulli": ("p",),
     "Beta": ("alpha", "beta"),
@@ -91,37 +93,7 @@ def _formula(var, names):
         return None
 
 
-def _scalar_constant(var, names):
-    if var in names or not isinstance(var, TensorConstant) or var.data.ndim != 0:
-        return None
-    value = var.data.item()
-    if isinstance(value, int | float) and math.isfinite(value):
-        return value
-    return None
-
-
-def _prior_chart(family, values):
-    if any(value is None for value in values):
-        return None
-    if family == "Bernoulli" and len(values) == 1 and 0 <= values[0] <= 1:
-        return {"kind": "mass", "x": [0, 1], "y": [1 - values[0], values[0]]}
-    if family in {"Normal", "HalfNormal"} and len(values) == 2:
-        loc, scale = values
-        if scale <= 0:
-            return None
-        half = family == "HalfNormal"
-        z = np.linspace(0 if half else -4, 4, 121)
-        with np.errstate(over="ignore", invalid="ignore"):
-            x = loc + scale * z
-            density = np.exp(-(z**2) / 2) / math.sqrt(2 * math.pi) / scale
-            if half:
-                density *= 2
-        if np.all(np.isfinite(x)) and np.all(np.isfinite(density)) and x[0] < x[-1]:
-            return {"kind": "density", "x": x.tolist(), "y": density.tolist()}
-    return None
-
-
-def _distribution(var, names, role):
+def _distribution(var, names, root, dims, coords):
     node = var.owner
     if node is None:
         return None, None
@@ -138,9 +110,7 @@ def _distribution(var, names, role):
     # An unfamiliar operator signature can still expose its inputs positionally.
     if len(labels) != len(params):
         labels = [f"Parameter {index}" for index in range(1, len(params) + 1)]
-    chart = None
-    if role == "Free" and var.ndim == 0 and family in {"Normal", "HalfNormal", "Bernoulli"}:
-        chart = _prior_chart(family, [_scalar_constant(param, names) for param in params])
+    chart = model_chart(var, params, dims, coords) if root else None
     return {
         "family": family,
         "parameters": [
@@ -253,7 +223,7 @@ def describe_model(model, max_values):
         if role in {"Deterministic", "Potential"}:
             formula = _formula(var, {key: label for key, label in names.items() if key is not var})
         if role in {"Free", "Observed"}:
-            distribution, chart = _distribution(var, names, role)
+            distribution, chart = _distribution(var, names, not parents, dims, model.coords)
         nodes.append(
             {
                 "id": ids[name],

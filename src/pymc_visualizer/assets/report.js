@@ -66,7 +66,7 @@ function renderChart(target, chart) {
   const layout = {
     margin: { t: 10, r: 12, b: 45, l: 64 },
     font: { family: "system-ui, sans-serif", color: "#172f32" },
-    xaxis: { title: { text: "Value" }, ...(mass ? { tickvals: [0, 1] } : {}) },
+    xaxis: { title: { text: "Value" }, ...(mass && chart.x.length <= 12 ? { tickvals: chart.x } : {}) },
     yaxis: { title: { text: histogram || binned ? "Count" : mass ? "Probability" : "Density" } },
     bargap: binned && chart.width ? 0 : 0.1,
   };
@@ -86,6 +86,30 @@ function drawSelector(parent, label, options) {
     append(select, "option", text).value = String(index);
   });
   return select;
+}
+
+function showModelChart(node) {
+  const panel = section(node.role === "Free" ? "Prior distribution" : "Likelihood distribution");
+  const chart = node.chart;
+  if (!chart) {
+    append(panel, "p", "A model probability plot is unavailable for this distribution.", "muted");
+    return;
+  }
+  if (!chart.axes) {
+    if (node.shape?.length) append(panel, "p", "Same marginal for each coordinate.", "muted");
+    renderChart(append(panel, "div", undefined, "plot"), chart);
+    return;
+  }
+  const coordinates = append(panel, "div", undefined, "draw-coordinates");
+  const selectors = chart.axes.map(axis => drawSelector(coordinates, axis.name, axis.labels));
+  const plot = append(panel, "div", undefined, "plot");
+  function selectMarginal() {
+    const row = selectors.reduce((index, select) =>
+      index * select.options.length + select.selectedIndex, 0);
+    renderChart(plot, chart.curves[chart.indices[row]]);
+  }
+  selectors.forEach(select => select.addEventListener("change", selectMarginal));
+  selectMarginal();
 }
 
 function showDraws(groups) {
@@ -219,13 +243,9 @@ function showNode(node, trigger) {
   if (dataPlot) renderChart(dataPlot, {
     kind: "binned", ...node.summary.histogram, color: colors[node.role],
   });
+  if (node.distribution && !parents.length) showModelChart(node);
   const draws = model.draws?.[node.id];
   if (draws) showDraws(draws);
-
-  if (node.chart) {
-    const plot = append(section("Prior distribution"), "div", undefined, "plot");
-    renderChart(plot, node.chart);
-  }
   inspector.scrollTop = 0;
 }
 

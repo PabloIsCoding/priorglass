@@ -16,7 +16,11 @@ with pm.Model() as model:
 path = export_html(model, "model.html")
 ```
 
-Open `model.html` in a browser. The exporter works before sampling and shows prior charts for scalar Normal, HalfNormal, and Bernoulli variables with constant parameters. Data histograms and statistics use all finite entries across the variable's dimensions. For symbolic likelihoods, the inspector shows parameter references. If the formula renderer encounters an unsupported operation, the variable remains in the graph and its inspector marks the formula as unavailable.
+Open `model.html` in a browser. Before sampling, click a root random variable to see the density or discrete probability mass specified by the model. For example, both coefficients of `pm.Normal("beta", 0, 1, dims="feature")` share one standard Normal prior curve. When the marginals differ, the inspector offers coordinate selectors. The fitted report keeps these model probabilities alongside the draw histograms.
+
+The exporter evaluates PyMC’s log probability on a grid using its inverse CDF or CDF to choose the plotting range. For a distribution that only provides a log probability, it tries a grid around the support point and checks how much probability it covers. It also supports coordinate marginals for MvNormal, Dirichlet, and Multinomial variables. The inspector reports when a one-dimensional probability plot is unavailable, including for improper priors and unsupported joint or custom distributions.
+
+Data histograms and statistics use all finite entries across the variable's dimensions. For symbolic likelihoods, the inspector shows parameter references. If the formula renderer encounters an unsupported operation, the variable remains in the graph and its inspector marks the formula as unavailable.
 
 Pass `max_values=0` to omit data and observation summaries when sharing a report. You can try the regression example after setting up the development environment.
 
@@ -37,7 +41,9 @@ export_html(model, "fitted_model.html", idata=idata, max_draws=200)
 
 Click a variable to see a histogram of its posterior or prior draws. If both are present, the inspector starts on the posterior and offers a source selector. Array variables have a selector for each dimension. The exporter matches variables by name, shape, and declared dimension names and uses the coordinate labels from the inference result.
 
-`max_draws` defaults to 500 per variable, group, and coordinate. When a group has more samples, the exporter takes evenly spaced draws across the flattened chains. Use zero to omit draws from the HTML. The example below generates before-and-after reports for the same regression. Click `beta` in the fitted report and switch between `length` and `width`.
+`max_draws` defaults to 500 per variable, group, and coordinate. When a group has more samples, the exporter takes evenly spaced draws across the flattened chains. Use zero to omit draws from the HTML.
+
+The example below exports once before sampling to demonstrate what the model alone provides. Open `reports/regression_after_fitting.html` to compare the prior and posterior in one report. Click `beta` to see the shared prior curve, then switch between `length` and `width` in the draw histograms.
 
 ```sh
 uv run python examples/fitted_regression.py
