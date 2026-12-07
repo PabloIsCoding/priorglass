@@ -20,7 +20,7 @@ Open `model.html` in a browser. Before sampling, click a root random variable to
 
 The exporter evaluates PyMC’s log probability on a grid using its inverse CDF or CDF to choose the plotting range. For a distribution that only provides a log probability, it tries a grid around the support point and checks how much probability it covers. It also supports coordinate marginals for MvNormal, Dirichlet, and Multinomial variables. The inspector reports when a one-dimensional probability plot is unavailable, including for improper priors and unsupported joint or custom distributions.
 
-Data histograms and statistics use all finite entries across the variable's dimensions. For symbolic likelihoods, the inspector shows parameter references. If the formula renderer encounters an unsupported operation, the variable remains in the graph and its inspector marks the formula as unavailable.
+Data histograms and statistics use all finite entries across the variable's dimensions. The inspector shows symbolic formulas and parameter references, including indexed group effects and sums. If a formula uses an unsupported operation, the inspector identifies that operation alongside the variable.
 
 Pass `max_values=0` to omit data and observation summaries when sharing a report. You can try the regression example after setting up the development environment.
 
@@ -65,6 +65,15 @@ The development environment lives in `.venv/`. The build produces a wheel and so
 
 ```sh
 uv run --isolated --no-project --with dist/*.whl python -I examples/linear_regression.py
+```
+
+Run the browser check after building the wheel. The test opens a single report in offline Chromium, verifies graph and keyboard interaction, and prints file size and page load time for 100,000 observations. CI runs the same check.
+
+```sh
+uv run --no-project --with-requirements tests/browser-requirements.txt \
+  playwright install --only-shell chromium
+uv run --isolated --no-project --with dist/*.whl --with pytest \
+  --with-requirements tests/browser-requirements.txt python -I -m pytest -s tests/offline_report.py
 ```
 
 Package sources live in `src/pymc_visualizer/` and tests in `tests/`. See the [contributor guidance](AGENTS.md) for conventions.

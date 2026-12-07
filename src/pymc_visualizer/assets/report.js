@@ -219,7 +219,7 @@ function showNode(node, trigger) {
     append(distribution, "p", node.distribution.family);
     if (node.distribution.parameters?.length) {
       description(distribution, node.distribution.parameters.map(parameter =>
-        [parameter.name, parameter.expression ?? "Expression unavailable"]));
+        [parameter.name, parameter.expression ?? parameter.note ?? "Expression unavailable"]));
     } else if (node.distribution.parameters === null) {
       append(distribution, "p", "Parameter expressions unavailable", "muted");
     }
@@ -227,7 +227,7 @@ function showNode(node, trigger) {
   if (node.role === "Deterministic" || node.role === "Potential") {
     const formula = section("Formula");
     if (node.formula === null) {
-      append(formula, "p", "A readable formula is unavailable for this expression.", "muted");
+      append(formula, "p", node.formula_note ?? "Formula unavailable.", "muted");
     } else {
       append(formula, "code", node.name + " = " + node.formula);
     }

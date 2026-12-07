@@ -127,7 +127,7 @@ def test_export_handles_literal_labels_and_unsupported_formulas(tmp_path):
     unusual = "<img src=x>"
     with pm.Model() as model:
         x = pm.Data(unusual, [1.0, 2.0, 3.0])
-        first = pm.Deterministic("a:b", x.sum())
+        first = pm.Deterministic("a:b", x.reshape((3, 1)))
         pm.Deterministic("a&b", first + 1)
 
     report = export_html(model, tmp_path / "model.html", max_values=0).read_text(encoding="utf-8")
@@ -256,4 +256,80 @@ def test_root_distributions_before_and_after_fitting(tmp_path):
     custom = nodes["custom"]["chart"]
     np.testing.assert_allclose(
         custom["y"], np.exp(-np.square(custom["x"]) / 2) / np.sqrt(2 * np.pi)
+    )
+
+
+def test_hierarchical_graph_and_formula_coverage(tmp_path, hierarchical_model, probability_name):
+    model = hierarchical_model()
+    path = export_html(model, tmp_path / "hierarchical.html")
+    report = path.read_text(encoding="utf-8")
+    graph = payload(report)
+    nodes = {node["name"]: node for node in graph["nodes"]}
+    names_by_id = {node["id"]: node["name"] for node in graph["nodes"]}
+    assert len(names_by_id) == len(nodes) == len(model.named_vars)
+    assert {(names_by_id[e["source"]], names_by_id[e["target"]]) for e in graph["edges"]} == {
+        ("center", "offset"),
+        ("scale", "offset"),
+        ("offset", probability_name),
+        ("group_index", probability_name),
+        (probability_name, "p"),
+        (probability_name, "observed"),
+        ("offset", "regularizer"),
+        ("offset", "reshaped"),
+        ("offset", "custom"),
+    }
+    assert nodes["offset"]["dims"] == ["group"]
+    assert nodes["offset"]["shape"] == [2]
+    assert nodes["offset"]["chart"] is None
+    assert nodes[probability_name]["formula"] == "sigmoid(offset[group_index])"
+    assert nodes["p"]["formula"] == f"{probability_name}[:2]"
+    assert nodes["regularizer"]["role"] == "Potential"
+    assert nodes["regularizer"]["formula"] == "-0.5 * sum(offset ** 2)"
+    assert nodes["reshaped"]["formula"] is None
+    assert nodes["reshaped"]["formula_note"] == "Unsupported operation: Reshape."
+    assert nodes["custom"]["distribution"]["parameters"] == [
+        {"name": "Parameter 1", "expression": "offset"}
+    ]
+    assert probability_name not in report
+    observed = nodes["observed"]
+    assert observed["distribution"] == {
+        "family": "Bernoulli",
+        "parameters": [{"name": "p", "expression": probability_name}],
+    }
+    assert observed["summary"]["histogram"]["y"] == [2, 3]
+
+
+def test_index_formulas_preserve_axes_and_slices(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", [[1, 2, 3], [4, 5, 6]])
+        rows = pm.Data("rows", [0, 1])
+        pm.Deterministic("reversed", x[None, rows, ::-1])
+        pm.Deterministic("column", x[rows, 0])
+        pm.Deterministic("empty_tuple", x[()])
+        pm.Deterministic("total", x.sum(axis=0))
+    report = export_html(model, tmp_path / "indices.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    assert nodes["reversed"]["formula"] == "x[None, rows, ::-1]"
+    assert nodes["column"]["formula"] == "x[rows, 0]"
+    assert nodes["empty_tuple"]["formula"] == "x[()]"
+    assert nodes["total"]["formula"] == "sum(x, axis=(0,))"
+
+
+def test_sum_formulas_preserve_dtype_overrides(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", [0.75, 0.75])
+        counts = pm.Data("counts", [1, 2])
+        pm.Deterministic("total", x.sum())
+        pm.Deterministic("integer_total", x.sum(dtype="int64"))
+        pm.Deterministic("count_total", counts.sum())
+        pm.Deterministic(
+            "float_count_total", counts.sum(axis=0, dtype="float64", acc_dtype="float64")
+        )
+    report = export_html(model, tmp_path / "sums.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    assert nodes["total"]["formula"] == "sum(x)"
+    assert nodes["integer_total"]["formula"] == "sum(x, dtype='int64')"
+    assert nodes["count_total"]["formula"] == "sum(counts)"
+    assert nodes["float_count_total"]["formula"] == (
+        "sum(counts, axis=(0,), dtype='float64', acc_dtype='float64')"
     )

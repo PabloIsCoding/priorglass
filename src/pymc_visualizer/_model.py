@@ -8,8 +8,17 @@ import numpy as np
 from pytensor.compile.ops import ViewOp
 from pytensor.compile.sharedvalue import SharedVariable
 from pytensor.graph import ancestors
-from pytensor.scalar.basic import Cast
+from pytensor.scalar.basic import Cast, ScalarConstant
+from pytensor.tensor.basic import ScalarFromTensor, TensorFromScalar
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
+from pytensor.tensor.math import Sum
+from pytensor.tensor.subtensor import (
+    AdvancedSubtensor,
+    AdvancedSubtensor1,
+    Subtensor,
+    get_idx_list,
+)
+from pytensor.tensor.type_other import MakeSlice, NoneTypeT, SliceConstant
 from pytensor.tensor.variable import TensorConstant
 
 from ._prior import model_chart
@@ -53,12 +62,34 @@ def _without_padding(var):
     return var
 
 
+def _index_expression(index, names, budget):
+    if index is None or isinstance(getattr(index, "type", None), NoneTypeT):
+        return "None"
+    if isinstance(index, int | np.integer):
+        return str(index)
+    if isinstance(index, SliceConstant):
+        index = index.data
+    elif getattr(index, "owner", None) and isinstance(index.owner.op, MakeSlice):
+        index = slice(*index.owner.inputs)
+    if isinstance(index, slice):
+        parts = [
+            ""
+            if value is None or isinstance(getattr(value, "type", None), NoneTypeT)
+            else _index_expression(value, names, budget)
+            for value in (index.start, index.stop, index.step)
+        ]
+        return ":".join(parts if parts[-1] else parts[:2])
+    return _expression(index, names, budget)
+
+
 def _expression(var, names, budget, min_precedence=0):
     if not budget:
         raise ValueError("Expression is too large")
     budget.pop()
     if var in names:
         return names[var]
+    if isinstance(var, ScalarConstant):
+        return str(var.data)
     if isinstance(var, TensorConstant):
         if var.data.ndim == 0:
             literal = str(var.data.item())
@@ -67,13 +98,35 @@ def _expression(var, names, budget, min_precedence=0):
             return literal
         if var.data.size <= 8:
             return f"array({var.data.tolist()!r})"
-    if var.owner and isinstance(var.owner.op, ViewOp):
-        return _expression(var.owner.inputs[0], names, budget, min_precedence)
-    if var.owner and isinstance(var.owner.op, Elemwise):
-        op = str(var.owner.op.scalar_op)
+        raise ValueError("Array literal exceeds the 8-entry display limit.")
+    if not var.owner:
+        raise ValueError("The expression references an unnamed input.")
+    op = var.owner.op
+    inputs = var.owner.inputs
+    if isinstance(op, ViewOp | ScalarFromTensor | TensorFromScalar):
+        return _expression(inputs[0], names, budget, min_precedence)
+    if isinstance(op, Subtensor | AdvancedSubtensor | AdvancedSubtensor1):
+        indices = get_idx_list(inputs, getattr(op, "idx_list", None))
+        subscripts = ", ".join(_index_expression(index, names, budget) for index in indices) or "()"
+        base = _expression(inputs[0], names, budget, min_precedence=4)
+        return f"{base}[{subscripts}]"
+    if isinstance(op, Sum):
+        (operand,) = inputs
+        args = [_expression(operand, names, budget)]
+        if op.axis is not None:
+            args.append(f"axis={op.axis!r}")
+        # PyTensor resolves the dtype defaults when it creates the Sum node.
+        default = Sum().make_node(operand).op
+        if op.dtype != default.dtype:
+            args.append(f"dtype={op.dtype!r}")
+        if op.acc_dtype != default.acc_dtype:
+            args.append(f"acc_dtype={op.acc_dtype!r}")
+        return f"sum({', '.join(args)})"
+    if isinstance(op, Elemwise):
+        op = str(op.scalar_op)
         if op == "identity":
-            return _expression(var.owner.inputs[0], names, budget, min_precedence)
-        operands = [arg if arg in names else _without_padding(arg) for arg in var.owner.inputs]
+            return _expression(inputs[0], names, budget, min_precedence)
+        operands = [arg if arg in names else _without_padding(arg) for arg in inputs]
         if op in _INFIX:
             symbol, precedence = _INFIX[op]
             expression = f" {symbol} ".join(
@@ -83,14 +136,15 @@ def _expression(var, names, budget, min_precedence=0):
         if op in {"exp", "log", "sqrt", "sin", "cos", "tanh", "neg", "sigmoid"}:
             args = ", ".join(_expression(arg, names, budget) for arg in operands)
             return f"{op}({args})"
-    raise ValueError("Unsupported symbolic operation")
+    operation = op if isinstance(op, str) else type(op).__name__
+    raise ValueError(f"Unsupported operation: {operation}.")
 
 
 def _formula(var, names):
     try:
-        return _expression(var, names, [None] * 100)
-    except ValueError:
-        return None
+        return _expression(var, names, [None] * 100), None
+    except ValueError as error:
+        return None, str(error)
 
 
 def _distribution(var, names, root, dims, coords):
@@ -111,13 +165,13 @@ def _distribution(var, names, root, dims, coords):
     if len(labels) != len(params):
         labels = [f"Parameter {index}" for index in range(1, len(params) + 1)]
     chart = model_chart(var, params, dims, coords) if root else None
-    return {
-        "family": family,
-        "parameters": [
-            {"name": label, "expression": _formula(param, names)}
-            for label, param in zip(labels, params, strict=True)
-        ],
-    }, chart
+    parameters = []
+    for label, param in zip(labels, params, strict=True):
+        expression, note = _formula(param, names)
+        parameters.append(
+            {"name": label, "expression": expression, **({"note": note} if note else {})}
+        )
+    return {"family": family, "parameters": parameters}, chart
 
 
 def _numeric_summary(values):
@@ -217,11 +271,13 @@ def describe_model(model, max_values):
                 coords = model.coords.get(dim)
                 if shape[index] is None and coords is not None:
                     shape[index] = len(coords)
-        formula = None
+        formula, formula_note = None, None
         distribution = None
         chart = None
         if role in {"Deterministic", "Potential"}:
-            formula = _formula(var, {key: label for key, label in names.items() if key is not var})
+            formula, formula_note = _formula(
+                var, {key: label for key, label in names.items() if key is not var}
+            )
         if role in {"Free", "Observed"}:
             distribution, chart = _distribution(var, names, not parents, dims, model.coords)
         nodes.append(
@@ -233,6 +289,7 @@ def describe_model(model, max_values):
                 "dims": list(dims),
                 "shape": shape,
                 "formula": formula,
+                **({"formula_note": formula_note} if formula_note else {}),
                 "distribution": distribution,
                 "chart": chart,
                 "summary": summary,

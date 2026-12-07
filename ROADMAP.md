@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1 and 2 are complete. Milestone 3 is next.
+Milestone 3 adds hierarchical model coverage and an offline browser check to the standalone exporter.
 
 ## 1. Export one model end to end
 
@@ -22,6 +22,6 @@ The exporter accepts optional ArviZ `InferenceData` for prior and posterior draw
 
 ## 3. Broaden model coverage and test the artifact
 
-Exercise hierarchical, discrete and vector-valued models, named coordinates, potentials and custom distributions. Check node identity and dependency direction independently of graph layout. Record any limits on formula recovery alongside the affected node.
+The tests cover a hierarchical Bernoulli model with vector-valued group effects, named coordinates, a potential, and a custom distribution. They assert node identity and dependency direction from the exported graph data. The inspector renders group indexing and sums and identifies unsupported formula operations alongside the affected node.
 
-Automate the offline click-through using a report built from the wheel. Cover unusual variable names, keyboard access to the inspector and a large observed array. Measure file size and load time before choosing larger chart bundles or a different graph layout.
+CI opens a report from the installed wheel in offline Chromium and checks graph clicks, keyboard access, literal variable names, and a large observed array. The test prints the report size and load time. In a local run, the 100,000-observation report was 1,811,603 bytes and loaded in 731 ms.

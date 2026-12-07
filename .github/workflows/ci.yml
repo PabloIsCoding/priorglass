@@ -20,3 +20,12 @@ jobs:
       - run: uv build
       - name: Export a report using the built wheel
         run: uv run --isolated --no-project --with dist/*.whl python -I examples/linear_regression.py
+      - name: Install Chromium for offline report testing
+        run: >-
+          uv run --no-project --with-requirements tests/browser-requirements.txt
+          playwright install --with-deps --only-shell chromium
+      - name: Verify the report from the built wheel in offline Chromium
+        run: >-
+          uv run --isolated --no-project --with dist/*.whl --with pytest
+          --with-requirements tests/browser-requirements.txt
+          python -I -m pytest -s tests/offline_report.py
