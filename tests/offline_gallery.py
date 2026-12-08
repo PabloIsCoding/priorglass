@@ -3,6 +3,7 @@
 from pathlib import Path
 from shutil import copytree
 
+import numpy as np
 from playwright.sync_api import expect, sync_playwright
 
 GALLERY = Path(__file__).resolve().parents[1] / "reports" / "gallery"
@@ -23,43 +24,83 @@ def inspect_linear(page, named_predictor):
     expect(source).to_have_value("0")
     source.select_option(label="Prior draws")
     expect(slope.get_by_role("status")).to_contain_text("80 of 80 draws")
+    slope.get_by_role("checkbox", name="Compare prior and posterior").check()
+    comparison = slope.locator(".js-plotly-plot").last
+    expect(slope.get_by_role("status")).to_contain_text("80 of 200 posterior draws")
+    assert comparison.evaluate("el => el.data.map(trace => trace.name)") == [
+        "Model prior",
+        "Posterior draws",
+    ]
+    assert comparison.evaluate("el => el.data[1].histnorm") == "probability density"
     y = select_variable(page, "y")
     expect(y.get_by_text("Observed data", exact=True)).to_be_visible()
     expect(y.locator(".summary-stats").get_by_text("200", exact=True)).to_be_visible()
-    if named_predictor:
-        y.get_by_text("Open relationship plot", exact=True).click()
-        plot = y.locator(".relationship-plot")
-        expect(plot.locator(".scatterlayer")).to_be_visible()
-        before = plot.evaluate("el => el.data[0].y")
-        y.get_by_role("combobox", name="Function source").select_option(label="Prior functions")
-        assert plot.evaluate("el => el.data[0].y") != before
-    else:
+    if not named_predictor:
         expect(y.locator("math")).to_contain_text("Intercept+slope·fixed array (shape 200)")
         y.get_by_text("Plain text", exact=True).click()
         expect(y.locator(".equation-text code")).to_contain_text(
             "mu=Intercept + slope * fixed array (shape 200)"
         )
+    y.get_by_text("Open relationship plot", exact=True).click()
+    plot = y.locator(".relationship-plot")
+    expect(plot.locator(".scatterlayer")).to_be_visible()
+    expect(plot.locator(".xtitle")).to_have_text("x" if named_predictor else "Predictor")
+    before = plot.evaluate("el => el.data[0].y")
+    y.get_by_role("combobox", name="Function source").select_option(label="Prior functions")
+    assert plot.evaluate("el => el.data[0].y") != before
+    y.get_by_role("combobox", name="Observed points").select_option(label="Shown")
+    assert plot.evaluate("el => el.data.at(-1).name") == "Observed outcomes"
+    assert plot.evaluate("el => el.data.at(-1).x.length") == 200
 
 
 def inspect_radon(page):
-    select_variable(page, "mu_a")
+    groups = select_variable(page, "county_idx")
+    expect(groups.locator(".group-counts li")).to_have_text(
+        ["Aitkin14", "Anoka24", "Becker30", "Beltrami28"]
+    )
+    expect(groups.get_by_text("Summary statistics")).to_have_count(0)
+    groups.get_by_role("button", name="Becker").click()
     alpha = select_variable(page, "alpha")
-    histogram = alpha.locator(".js-plotly-plot")
-    first = histogram.evaluate("el => Array.from(el.data[0].x)")
-    alpha.get_by_role("combobox", name="county", exact=True).select_option(label="Anoka")
-    assert histogram.evaluate("el => Array.from(el.data[0].x)") != first
+    county = alpha.get_by_role("combobox", name="county", exact=True)
+    expect(county).to_have_value("2")
+    alpha.get_by_text("Open forest plot").click()
+    forest = alpha.locator(".forest-plot")
+    expect(forest.locator(".point")).to_have_count(4)
+    expected = forest.evaluate("""el => {
+      const report = JSON.parse(document.getElementById("model-data").textContent);
+      return report.draws[report.nodes.find(node => node.name === "alpha").id].posterior.values;
+    }""")
+    lower, median, upper = np.quantile(expected, [0.05, 0.5, 0.95], axis=1)
+    np.testing.assert_allclose(forest.evaluate("el => el.data[0].x"), median)
+    np.testing.assert_allclose(forest.evaluate("el => el.data[0].error_x.array"), upper - median)
+    np.testing.assert_allclose(
+        forest.evaluate("el => el.data[0].error_x.arrayminus"), median - lower
+    )
+    point = forest.locator(".point").nth(1)
+    point.scroll_into_view_if_needed()
+    box = point.bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    expect(county).to_have_value("1")
+    alpha.get_by_role("checkbox", name="Compare prior and posterior").check()
+    comparison = alpha.locator(".js-plotly-plot").last
+    assert comparison.evaluate("el => el.data.map(trace => trace.name)") == [
+        "Prior draws",
+        "Posterior draws",
+    ]
     y = select_variable(page, "y_like")
     y.get_by_text("Open relationship plot", exact=True).click()
     plot = y.locator(".relationship-plot")
     expect(plot.locator(".scatterlayer")).to_be_visible()
     a = plot.evaluate("el => el.data[0].y")
-    y.get_by_role("combobox", name="county_idx").select_option(label="Anoka")
+    selector = y.get_by_role("combobox", name="county_idx")
+    expect(selector).to_have_value("1")
+    selector.select_option(label="Aitkin")
     assert plot.evaluate("el => el.data[0].y") != a
     y.get_by_role("combobox", name="Predictive outcomes").select_option(
         label="Posterior predictive"
     )
     expect(y.get_by_role("status")).to_contain_text("Predictive outcomes · 80 of 200 draws")
-    assert plot.evaluate("el => el.data.at(-1).error_y.array.length") == 24
+    assert plot.evaluate("el => el.data.at(-1).error_y.array.length") == 14
 
 
 def inspect_disasters(page):
@@ -69,7 +110,11 @@ def inspect_disasters(page):
         select_variable(page, name)
     measured = select_variable(page, "disasters_observed")
     expect(measured.locator(".summary-stats").get_by_text("109", exact=True)).to_be_visible()
-    expect(measured.get_by_text("Unsupported operation: Switch.")).to_be_visible()
+    expect(measured.locator("math mtable")).to_contain_text("early_rate")
+    expect(measured.locator("math mtable")).to_contain_text("late_rate")
+    expect(measured.get_by_text("Missing observations at 1890, 1934.")).to_be_visible()
+    plot = measured.locator(".ordered-observation-plot")
+    assert plot.evaluate("el => el.data[0].y.filter(value => value === null).length") == 2
     missing = select_variable(page, "disasters_unobserved")
     expect(missing.locator("#inspector-role")).to_have_text("Free variable")
     combined = select_variable(page, "disasters")
@@ -86,6 +131,16 @@ def inspect_volatility(page):
     other = histogram.evaluate("el => Array.from(el.data[0].x)")
     assert len(first) == len(other) == 80
     assert first != other
+    volatility.get_by_text("Open time paths").click()
+    paths = volatility.locator(".time-path-plot")
+    expect(paths.locator(".scatterlayer")).to_be_visible()
+    first_path = paths.evaluate("el => el.data[0].y")
+    assert first_path[:2] == [first[0], other[0]]
+    exponentiated = select_variable(page, "exp_volatility")
+    exponentiated.get_by_text("Open time paths").click()
+    exp_paths = exponentiated.locator(".time-path-plot")
+    expect(exp_paths.locator(".scatterlayer")).to_be_visible()
+    np.testing.assert_allclose(exp_paths.evaluate("el => el.data[0].y"), np.exp(first_path))
     returns = select_variable(page, "returns")
     expect(returns.locator("math")).to_contain_text("StudentT")
     expect(returns.get_by_text("Observed data", exact=True)).to_be_visible()

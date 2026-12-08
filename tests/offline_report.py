@@ -3,6 +3,7 @@
 import re
 
 import arviz as az
+import numpy as np
 import pymc as pm
 from playwright.sync_api import expect, sync_playwright
 
@@ -14,6 +15,62 @@ def open_variable(page, name):
     page.get_by_role("searchbox", name="Filter variables").fill(name)
     page.get_by_role("navigation").get_by_role("button", name=name, exact=True).click()
     return page.get_by_role("dialog", name=name, exact=True)
+
+
+def test_offline_review_views(tmp_path):
+    with pm.Model(coords={"county": ["north", "south"]}) as model:
+        county = pm.Data("county_idx", [0, 0, 1])
+        alpha = pm.Normal("alpha", dims="county")
+        pm.Normal("y", mu=alpha[county], observed=[1.0, 2.0, 3.0])
+        x = pm.Data("x", [0.0, 1.0, 2.0])
+        pm.Binomial("wins", 10, pm.math.sigmoid(x), observed=[5, 7, 9])
+        years = np.arange(2000, 2006)
+        switch = pm.DiscreteUniform("switch", lower=2000, upper=2005)
+        early = pm.Exponential("early", 1)
+        late = pm.Exponential("late", 1)
+        rate = pm.math.switch(switch >= years, early, late)
+        pm.Poisson("survey", rate[years % 2 == 0], observed=[0, 1, 2])
+
+    draws = az.from_dict(
+        posterior={"alpha": [[[1.0, 2.0], [1.5, 2.5]]]},
+        coords={"county": ["north", "south"]},
+        dims={"alpha": ["county"]},
+    )
+    report = export_html(model, tmp_path / "review.html", idata=draws, include_observed_points=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        errors = []
+        requests = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: requests.append(request.url))
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "county_idx")
+        expect(inspector.locator(".group-counts li span")).to_have_text(["2", "1"])
+        inspector.get_by_role("button", name="south", exact=True).click()
+        page.keyboard.press("Escape")
+        inspector = open_variable(page, "alpha")
+        expect(inspector.get_by_role("combobox", name="county")).to_have_value("1")
+        inspector.get_by_text("Open forest plot").click()
+        expect(inspector.locator(".forest-plot .point")).to_have_count(2)
+        page.keyboard.press("Escape")
+
+        inspector = open_variable(page, "wins")
+        inspector.get_by_text("Open relationship plot").click()
+        inspector.get_by_role("combobox", name="Observed points").select_option(label="Shown")
+        plot = inspector.locator(".relationship-plot")
+        expect(plot.locator(".legend")).to_contain_text("Observed proportions")
+        assert plot.evaluate("el => el.data.at(-1).y") == [0.5, 0.7, 0.9]
+        page.keyboard.press("Escape")
+
+        inspector = open_variable(page, "survey")
+        ordered = inspector.locator(".ordered-observation-plot")
+        expect(ordered.locator(".scatterlayer")).to_be_visible()
+        assert ordered.evaluate("el => el.data[0].x") == [2000, 2002, 2004]
+        expect(inspector.get_by_text("Missing observations at")).to_have_count(0)
+        assert requests == [report.as_uri()]
+        assert not errors, errors
+        browser.close()
 
 
 def test_offline_wheel_report(tmp_path, hierarchical_model, probability_name):
@@ -257,6 +314,7 @@ def test_offline_relationship_plots(tmp_path):
                 page.keyboard.press("Escape")
                 outcomes = open_variable(page, "observed")
                 outcomes.get_by_text("Open relationship plot", exact=True).click()
+                expect(outcomes.get_by_role("combobox", name="group_index")).to_have_value("1")
                 outcomes.get_by_role("combobox", name="Predictive outcomes").select_option(
                     label="Posterior predictive"
                 )
@@ -265,7 +323,7 @@ def test_offline_relationship_plots(tmp_path):
                 )
                 assert outcomes.locator(".relationship-plot").evaluate(
                     "el => el.data.at(-1).y"
-                ) == [0]
+                ) == [0, 1]
             else:
                 expect(plot.locator("canvas").first).to_be_visible()
                 assert plot.evaluate("el => el.data[0].z[0][0]") == 6

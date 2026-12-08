@@ -7,6 +7,7 @@ const greekNames = new Map(Object.entries({
   tau: "τ", phi: "φ", omega: "ω",
 }));
 const mathInfix = {
+  lt: ["<", 0], le: ["≤", 0], gt: [">", 0], ge: ["≥", 0], eq: ["=", 0], neq: ["≠", 0],
   add: ["+", 1], sub: ["−", 1], mul: ["·", 2], matmul: ["×", 2],
 };
 const nativeMath = typeof MathMLElement !== "undefined" && CSS.supports("math-style", "normal");
@@ -75,6 +76,7 @@ function mathOption(value) {
 
 function mathExpression(tree, names, minPrecedence = 0) {
   const op = tree.op;
+  if (tree.label) return mathIdentifier(tree.label);
   if (op === "ref") return mathIdentifier(names.get(tree.id));
   if (op === "literal") {
     const value = mathLiteral(tree.text);
@@ -85,6 +87,17 @@ function mathExpression(tree, names, minPrecedence = 0) {
   }
   const render = (part, precedence = 0) => mathExpression(part, names, precedence);
   const args = tree.args;
+  if (op === "switch") {
+    const [condition, yes, no] = args;
+    const row = (value, ...qualifier) => mathElement("mtr", [
+      mathElement("mtd", [render(value)]), mathElement("mtd", qualifier),
+    ]);
+    const cases = mathRow(mathOperator("{"), mathElement("mtable", [
+      row(yes, mathElement("mtext", ["if "]), render(condition)),
+      row(no, mathElement("mtext", ["otherwise"])),
+    ]));
+    return minPrecedence ? mathFence([cases]) : cases;
+  }
   if (Object.hasOwn(mathInfix, op)) {
     const [symbol, precedence] = mathInfix[op];
     const parts = args.flatMap((arg, index) => index

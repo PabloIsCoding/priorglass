@@ -165,6 +165,13 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
   border-radius: .45rem;
 }
 .plot { width: 100%; height: 215px; }
+.forest-viewport, .group-counts { max-height: 22rem; overflow: auto; }
+.draw-field[hidden] { display: none; }
+.forest-plot { min-height: 220px; }
+.group-counts { padding: 0; list-style: none; }
+.group-counts li { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.group-counts span { font-variant-numeric: tabular-nums; }
+.group-counts button[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
 .plot .js-plotly-plot { max-width: 100%; }
 
 @media (max-width: 620px) {

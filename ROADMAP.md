@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–6 are implemented. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
+Milestones 1–7 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
 
 ## Project history
 
@@ -11,7 +11,8 @@ Milestones 1–6 are implemented. Build the [local gallery](#6-validate-the-visu
 | 3 · Hierarchical models | Indexed group effects and sums made hierarchical formulas readable. Browser tests opened reports from an installed wheel with the network disabled to check the file a recipient actually gets. |
 | 4 · Typeset equations | Native MathML made expressions such as indexed coefficients and matrix products easier to read offline. The plain-text version preserves the PyMC names for copying. |
 | 5 · Relationships | Curves, surfaces, and slices show how a calculation inside a larger model responds to its inputs. Each sampled curve uses one joint parameter draw. A separate predictive layer shows how individual outcomes can vary. |
-| 6 · Tutorial gallery | Five reports from four official PyMC examples checked coverage beyond our own fixtures. They exposed a missing endpoint in a discrete prior, which we fixed, and showed why the original regression’s unnamed predictor still has no relationship plot. |
+| 6 · Tutorial gallery | Five reports from four official PyMC examples checked coverage beyond our own fixtures. They exposed a missing endpoint in a discrete prior, which we fixed, and a missing relationship plot for the original regression’s unnamed predictor. |
+| 7 · Groups, regression, and time | The radon inspector links county sample sizes, effects, and floor comparisons. The original regression shows prior and posterior lines for its unnamed predictor. Time paths and dated observations preserve the order of the volatility and coal series, including gaps in the coal record. |
 
 ## 1. Export one model end to end
 
@@ -108,3 +109,30 @@ Build a local gallery that answers “What can I see when I export a model from 
 3. Mark each check **verified**, **unsupported**, or **failed** on the index. For a limitation, name the affected node and what the reader will see. For a failure, include the reproduction. An unsupported operation can pass its fallback check when the inspector identifies the limitation and the rest of the graph works. A crash, incorrect value, misleading plot, or broken report link blocks completion. Add a focused regression test for each such fix. Deliver the local index link and summarize remaining coverage gaps for the next milestone.
 
 The gallery exposed a missing lower endpoint in the DiscreteUniform prior plot. The exporter now evaluates the mass over a grid built from the inclusive bounds. The linear regression equation displays the shape of the fixed NumPy predictor. The named predictor version supplies the relationship plot. The index records remaining expression gaps in the coal model's switch and reconstruction and the stochastic volatility parameterization.
+
+## 7. Explore groups, fitted relationships, and time in the gallery
+
+Keep the views in the node inspector and make the units of comparison visible. Use supplied draws and keep the report useful before fitting.
+
+- **Radon.** Compare county effects in a posterior forest plot on `alpha`. On `county_idx`, read observation counts by county. Choose a county and open `y_like` to compare its expected basement and first-floor outcomes. Verify the counts with unequal group sizes and the intervals against retained draws.
+- **Linear regression.** Recover the single fixed vector in the original tutorial likelihood and display it as **Predictor**. Check prior and posterior lines against joint draws. Allow aligned observed points as a separate layer when individual rows are enabled at export.
+- **Stochastic volatility.** Show prior paths on `volatility` and `exp_volatility`. Check that each line uses one saved draw across the dates and that the second view shows the same path on the Student-t scale.
+- **Coal disasters.** Show the piecewise rate on the Poisson likelihood before fitting. Plot the measured annual counts with the two missing years marked as gaps when individual rows are enabled.
+- **Prior and posterior.** Compare both marginals on a shared scale for `slope` and for a selected county on `alpha`.
+
+**Acceptance.** Regenerate the gallery, run the numerical checks, and exercise each view in the moved gallery with offline Chromium. Check that the exporter omits individual observations when row export is disabled.
+
+### Review follow-up
+
+The five gallery reports build from the installed wheel. The review findings below have regression coverage.
+
+| Model to exercise | Expected behavior |
+| --- | --- |
+| Normal likelihood with `pt.add(a, b*x, c)` or `a + pt.mul(b, c, x)` and fixed NumPy `x` | Export a readable formula for both expressions. Recognize an unnamed predictor only in the supported two-operand form. |
+| Binomial regression with ten trials per row and observed counts of 5, 7, and 9 | Keep the observation layer on the scale of the plotted quantity. On a probability axis, show labeled observed proportions using aligned trial counts, or omit the layer. |
+| Varying-intercept model with `mu=alpha[county_idx]` and unequal county sizes | Show county counts and the posterior forest plot even when the county index is the only input to the mean. |
+| Poisson switchpoint model surveying only even years | Treat deliberately excluded years as outside the survey. Label years as missing when the model provides evidence of missing observations, as in the coal imputation example. |
+
+The four follow-up cases passed review. A deterministic containing fixed arrays and an unsupported operation left array entries behind when expression inspection failed. Python reused a discarded expression node’s object ID for a scalar parameter in a later likelihood. For `mu = a + b*c` with a saved draw of `a=1, b=2, c=3`, the report displayed a predictor from 8 to 19 and a mean rising from 17 to 39.
+
+**Regression check.** The exporter records fixed arrays only after an expression is successfully inspected. The scalar-only likelihood shows its formula without a predictor plot. A paired test checks that a real fixed array still produces the expected line from the same saved draws. The original tutorial regression exercises that behavior in the gallery.

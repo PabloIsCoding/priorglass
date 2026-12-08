@@ -88,7 +88,7 @@ function showRelationship(node, entry, relationships) {
       name, Array.isArray(value) ? JSON.stringify(value) : String(value),
     ]), "relationship-fixed");
   }
-  if (!Object.keys(relationship.sources).length && !entry.predictive) return;
+  if (!Object.keys(relationship.sources).length && !entry.predictive && !entry.observed_points) return;
 
   const fold = append(panel, "details", undefined, "relationship");
   append(fold, "summary", "Open relationship plot");
@@ -110,6 +110,13 @@ function mountRelationship(panel, target, entry, relationship) {
     ? drawSelector(controls, "Function source", sourceKeys.map(key => functionLabels[key]))
     : null;
   const group = groups ? drawSelector(controls, groups.label, groups.values) : null;
+  if (group) {
+    const positions = relationship.group_positions;
+    const previous = positions.indexOf(groupSelection.get(relationship.group_input));
+    if (previous >= 0) group.selectedIndex = previous;
+    group.addEventListener("change", () =>
+      groupSelection.set(relationship.group_input, positions[group.selectedIndex]));
+  }
   const view = surfaceAvailable ? drawSelector(controls, "View", [
     sourceKeys.length ? "Surface" : "3D", "2D slice",
   ]) : null;
@@ -129,6 +136,10 @@ function mountRelationship(panel, target, entry, relationship) {
     ? drawSelector(controls, "Predictive outcomes", ["Hidden", ...predictiveKeys.map(key =>
       key === "prior" ? "Prior predictive" : "Posterior predictive")])
     : null;
+  const observations = entry.observed_points
+    ? drawSelector(controls, "Observed points", ["Hidden", "Shown"])
+    : null;
+  if (observations && !sourceKeys.length && !predictiveKeys.length) observations.selectedIndex = 1;
   const expand = append(controls, "button", "Expand plot");
   expand.type = "button";
   expand.setAttribute("aria-expanded", "false");
@@ -153,6 +164,7 @@ function mountRelationship(panel, target, entry, relationship) {
     ...Object.values(sources).map(data => data.values),
     ...Object.values(entry.predictive ?? {}).map(layer =>
       layer.rows.map(row => [row.lower, row.value, row.upper])),
+    ...(entry.observed_points ?? []).map(points => points.y),
   ].flat(Infinity));
   let generation = 0;
   let currentSource;
@@ -198,13 +210,21 @@ function mountRelationship(panel, target, entry, relationship) {
         !surface && second ? sliceValues[sliceIndex] : undefined);
       if (predictiveLine) traces.push(predictiveLine);
     }
+    const points = observations?.selectedIndex === 1 ? entry.observed_points[groupIndex] : null;
+    if (points?.x.length) {
+      traces.push({
+        x: points.x, y: points.y, type: "scatter", mode: "markers",
+        name: entry.observed_points_label ?? "Observed outcomes",
+        marker: { size: 5, color: colors.Observed, opacity: 0.6 },
+      });
+    }
     status.textContent = [
       functions ? sourceKey === "model" ? name
         : name + " · " + values.length + " of " + functions.total + " draws retained" : "",
       predictive ? predictiveLine
         ? "Predictive outcomes · " + predictive.retained + " of " + predictive.total + " draws"
         : "No predictive rows match this setting." : "",
-      traces.length ? "" : "Choose a predictive source to show its outcomes.",
+      traces.length ? "" : "Choose a data layer to show its outcomes.",
     ].filter(Boolean).join(" · ");
     plot.hidden = !traces.length;
     if (!traces.length) {
@@ -215,7 +235,7 @@ function mountRelationship(panel, target, entry, relationship) {
     const outcome = { title: { text: plotLabel(target) }, range };
     const layout = {
       margin: surface ? { t: 10, r: 0, l: 0, b: 0 } : { t: 10, r: 18, l: 65, b: 50 },
-      showlegend: Boolean(predictiveLine),
+      showlegend: Boolean(predictiveLine || points?.x.length),
       ...(surface ? {
         scene: { xaxis, yaxis: relationshipAxis(second.label, second.values, false), zaxis: outcome },
       } : { xaxis, yaxis: outcome }),

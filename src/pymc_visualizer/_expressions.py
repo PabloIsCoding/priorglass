@@ -17,6 +17,12 @@ from pytensor.tensor.type_other import MakeSlice, NoneTypeT, SliceConstant
 from pytensor.tensor.variable import TensorConstant
 
 _INFIX = {
+    "lt": ("<", 0),
+    "le": ("<=", 0),
+    "gt": (">", 0),
+    "ge": (">=", 0),
+    "eq": ("==", 0),
+    "neq": ("!=", 0),
     "add": ("+", 1),
     "sub": ("-", 1),
     "mul": ("*", 2),
@@ -46,7 +52,7 @@ def _is_none(index):
     return index is None or isinstance(getattr(index, "type", None), NoneTypeT)
 
 
-def _index(index, refs, budget):
+def _index(index, refs, budget, constants):
     if _is_none(index):
         return _literal("None")
     if isinstance(index, int | np.integer):
@@ -59,11 +65,11 @@ def _index(index, refs, budget):
         return {
             "op": "slice",
             "args": [
-                None if _is_none(value) else _index(value, refs, budget)
+                None if _is_none(value) else _index(value, refs, budget, constants)
                 for value in (index.start, index.stop, index.step)
             ],
         }
-    return _expression(index, refs, budget)
+    return _expression(index, refs, budget, constants)
 
 
 def _is_matmul(op):
@@ -90,7 +96,7 @@ def _matrix_vector(op, product, refs):
     return None
 
 
-def _expression(var, refs, budget):
+def _expression(var, refs, budget, constants):
     if not budget:
         raise ValueError("Expression is too large")
     budget.pop()
@@ -101,19 +107,25 @@ def _expression(var, refs, budget):
     if isinstance(var, TensorConstant):
         if var.data.ndim == 0:
             return _literal(str(var.data.item()))
-        if var.data.size <= 8 and all(length <= 8 for length in var.data.shape):
-            return _literal(f"array({var.data.tolist()!r})")
-        return {"op": "array_shape", "shape": list(var.data.shape)}
+        tree = (
+            _literal(f"array({var.data.tolist()!r})")
+            if var.data.size <= 8 and all(length <= 8 for length in var.data.shape)
+            else {"op": "array_shape", "shape": list(var.data.shape)}
+        )
+        if constants is not None:
+            # Keep the leaf alive for as long as its array can be looked up by identity.
+            constants[id(tree)] = (tree, var.data)
+        return tree
     if not var.owner:
         raise ValueError("The expression references an unnamed input.")
     op = var.owner.op
     inputs = var.owner.inputs
     if isinstance(op, ViewOp | ScalarFromTensor | TensorFromScalar):
-        return _expression(inputs[0], refs, budget)
+        return _expression(inputs[0], refs, budget, constants)
     if isinstance(op, Subtensor | AdvancedSubtensor | AdvancedSubtensor1):
         indices = get_idx_list(inputs, getattr(op, "idx_list", None))
-        args = [_expression(inputs[0], refs, budget)]
-        args.extend(_index(index, refs, budget) for index in indices)
+        args = [_expression(inputs[0], refs, budget, constants)]
+        args.extend(_index(index, refs, budget, constants) for index in indices)
         return {"op": "index", "args": args}
     if isinstance(op, Sum):
         (operand,) = inputs
@@ -126,40 +138,67 @@ def _expression(var, refs, budget):
             options["dtype"] = op.dtype
         if op.acc_dtype != default.acc_dtype:
             options["acc_dtype"] = op.acc_dtype
-        return {"op": "sum", "args": [_expression(operand, refs, budget)], "options": options}
+        return {
+            "op": "sum",
+            "args": [_expression(operand, refs, budget, constants)],
+            "options": options,
+        }
     if isinstance(op, DimShuffle):
         if pair := _matrix_vector(op, inputs[0], refs):
-            return {"op": "matmul", "args": [_expression(arg, refs, budget) for arg in pair]}
+            return {
+                "op": "matmul",
+                "args": [_expression(arg, refs, budget, constants) for arg in pair],
+            }
         return {
             "op": "dimshuffle",
-            "args": [_expression(inputs[0], refs, budget)],
+            "args": [_expression(inputs[0], refs, budget, constants)],
             "options": {"order": tuple("x" if axis == "x" else int(axis) for axis in op.new_order)},
         }
     if _is_matmul(op):
-        return {"op": "matmul", "args": [_expression(arg, refs, budget) for arg in inputs]}
+        return {
+            "op": "matmul",
+            "args": [_expression(arg, refs, budget, constants) for arg in inputs],
+        }
     if isinstance(op, Elemwise):
-        name = str(op.scalar_op)
+        raw_name = str(op.scalar_op)
+        name = raw_name.lower()
         if name == "identity":
-            return _expression(inputs[0], refs, budget)
-        if name in _INFIX or name in _FUNCTIONS:
+            return _expression(inputs[0], refs, budget, constants)
+        if name in _INFIX or name in _FUNCTIONS or name == "switch":
             operands = [without_padding(arg, refs) for arg in inputs]
             if max(arg.ndim for arg in operands) < var.ndim:
                 # The leading axes are significant unless another operand restores them.
                 operands = inputs
-            return {"op": name, "args": [_expression(arg, refs, budget) for arg in operands]}
-        raise ValueError(f"Unsupported operation: {name}.")
+            return {
+                "op": name,
+                "args": [_expression(arg, refs, budget, constants) for arg in operands],
+            }
+        raise ValueError(f"Unsupported operation: {raw_name}.")
     raise ValueError(f"Unsupported operation: {type(op).__name__}.")
 
 
-def inspect_expression(var, refs):
+def inspect_expression(var, refs, constants=None):
+    pending = {} if constants is not None else None
     try:
-        return _expression(var, refs, [None] * 100), None
+        tree = _expression(var, refs, [None] * 100, pending)
     except ValueError as error:
         return None, str(error)
+    if constants is not None:
+        constants.update(pending)
+    return tree, None
+
+
+def array_constant(tree, constants):
+    entry = constants.get(id(tree))
+    if entry is not None and entry[0] is tree:
+        return entry[1]
+    return None
 
 
 def expression_text(expr, names, min_precedence=0):
     op = expr["op"]
+    if "label" in expr:
+        return expr["label"]
     if op == "ref":
         return names[expr["id"]]
     if op == "literal":
@@ -176,6 +215,10 @@ def expression_text(expr, names, min_precedence=0):
     if op == "slice":
         parts = [expression_text(part, names) if part is not None else "" for part in args]
         return ":".join(parts if parts[-1] else parts[:2])
+    if op == "switch":
+        condition, yes, no = (expression_text(arg, names) for arg in args)
+        text = f"{yes} if {condition} else {no}"
+        return f"({text})" if min_precedence else text
     if op in _INFIX:
         symbol, precedence = _INFIX[op]
         text = f" {symbol} ".join(expression_text(arg, names, precedence + 1) for arg in args)

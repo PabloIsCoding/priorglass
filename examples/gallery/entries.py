@@ -44,8 +44,9 @@ ENTRIES = {
         "https://www.pymc.io/projects/examples/en/stable/generalized_linear_models/"
         "multilevel_modeling.html",
         "PyMC Examples 2026.02.0 · Multilevel Modeling · Varying intercepts",
-        "Synthetic log-radon (seed 8927), with 12 basement and 12 first-floor measurements "
-        "in each of four counties. County intercepts are 0.3, 0.8, 1.25, and 1.7. "
+        "Synthetic log-radon (seed 8927) for 14, 24, 30, and 28 homes by county. "
+        "Half of each county's measurements are from the basement. "
+        "County intercepts are 0.3, 0.8, 1.25, and 1.7. "
         "The simulated floor effect is −0.6 and the normal noise SD is 0.4.",
     ),
     "coal-disasters": Entry(
@@ -64,6 +65,7 @@ ENTRIES = {
         "PyMC Examples 2026.02.0 · Stochastic Volatility · Build Model",
         "28 synthetic daily returns (seed 8927) starting May 5, 2008. "
         "A normal random walk with step SD 0.08 sets the log scale of Student-t noise "
-        "with 8 degrees of freedom and baseline scale 0.01.",
+        "with 8 degrees of freedom and baseline scale 0.01. The report names "
+        "exp_volatility to show the Student-t scale separately from log-volatility.",
     ),
 }

@@ -22,8 +22,9 @@ def linear_regression(*, named_predictor=False):
 def radon():
     rng = np.random.default_rng(DATA_SEED)
     counties = ("Aitkin", "Anoka", "Becker", "Beltrami")
-    county = np.repeat(np.arange(len(counties)), 24)
-    floor = np.tile(np.repeat([0, 1], 12), len(counties))
+    homes = np.array([14, 24, 30, 28])
+    county = np.repeat(np.arange(len(counties)), homes)
+    floor = np.concatenate([np.repeat([0, 1], size // 2) for size in homes])
     # Generate log-radon on the scale used in the tutorial.
     county_intercepts = np.array([0.3, 0.8, 1.25, 1.7])
     log_radon = county_intercepts[county] - 0.6 * floor + rng.normal(0, 0.4, county.size)
@@ -85,4 +86,5 @@ def stochastic_volatility():
         )
         nu = pm.Exponential("nu", 0.1)
         pm.StudentT("returns", nu=nu, lam=np.exp(-2 * volatility), observed=observed, dims="time")
+        pm.Deterministic("exp_volatility", pm.math.exp(volatility), dims="time")
     return model, observed

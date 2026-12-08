@@ -65,7 +65,7 @@ def _equation_parameters(op, raw_params, refs, shape):
     return params
 
 
-def _distribution(var, refs, names, root, shape, dims, coords):
+def _distribution(var, refs, names, root, shape, dims, coords, constants):
     node = var.owner
     if node is None:
         return None, None
@@ -89,7 +89,7 @@ def _distribution(var, refs, names, root, shape, dims, coords):
     )
     parameters = []
     for label, param in zip(labels, params, strict=True):
-        tree, note = inspect_expression(param, refs)
+        tree, note = inspect_expression(param, refs, constants)
         parameters.append(
             {
                 "name": label,
@@ -157,7 +157,7 @@ def _data_details(var, include_summary):
     return values.shape, _numeric_summary(values)
 
 
-def describe_model(model, max_values):
+def describe_model(model, max_values, constants=None):
     max_values = operator.index(max_values)
     if max_values < 0:
         raise ValueError("max_values must be nonnegative")
@@ -207,11 +207,11 @@ def describe_model(model, max_values):
         chart = None
         if role in {"Deterministic", "Potential"}:
             tree, formula_note = inspect_expression(
-                var, {key: node_id for key, node_id in refs.items() if key is not var}
+                var, {key: node_id for key, node_id in refs.items() if key is not var}, constants
             )
         if role in {"Free", "Observed"}:
             distribution, chart = _distribution(
-                var, refs, names_by_id, not parents, shape, dims, model.coords
+                var, refs, names_by_id, not parents, shape, dims, model.coords, constants
             )
         nodes.append(
             {

@@ -12,6 +12,7 @@ from pymc import Model
 from ._draws import describe_draws
 from ._model import describe_model
 from ._relationships import describe_relationships
+from ._views import describe_switch_views
 
 _ASSETS = files("pymc_visualizer").joinpath("assets")
 
@@ -25,6 +26,7 @@ def export_html(
     max_draws: int = 500,
     relationships: Mapping | None = None,
     include_predictive: bool = False,
+    include_observed_points: bool = False,
 ) -> Path:
     """Write an offline report and return its path.
 
@@ -36,14 +38,28 @@ def export_html(
     `relationships` overrides axes and fixed inputs for a deterministic name
     or a (distribution variable, parameter) pair. Set `include_predictive`
     to embed matched predictor locations and predictive outcome summaries.
+    Set `include_observed_points` to embed aligned observation rows for
+    supported relationship and ordered observation plots.
     Existing files at `path` are overwritten.
     """
-    description = describe_model(model, max_values)
+    constants = {}
+    description = describe_model(model, max_values, constants)
+    describe_switch_views(
+        model, description["nodes"], constants, include_observed_points and max_values > 0
+    )
     draws = describe_draws(description["nodes"], idata, max_draws)
     if draws:
         description["draws"] = draws
     functions = describe_relationships(
-        model, description["nodes"], idata, max_draws, max_values, relationships, include_predictive
+        model,
+        description["nodes"],
+        idata,
+        max_draws,
+        max_values,
+        relationships,
+        include_predictive,
+        include_observed_points,
+        constants,
     )
     if functions:
         description["relationships"] = functions
@@ -70,6 +86,7 @@ def export_html(
         plotly=chart_bundle,
         styles=_ASSETS.joinpath("report.css").read_text(encoding="utf-8"),
         equations=_ASSETS.joinpath("equations.js").read_text(encoding="utf-8"),
+        views=_ASSETS.joinpath("views.js").read_text(encoding="utf-8"),
         relationships=_ASSETS.joinpath("relationships.js").read_text(encoding="utf-8"),
         script=_ASSETS.joinpath("report.js").read_text(encoding="utf-8"),
     )

@@ -43,6 +43,8 @@ export_html(model, "fitted_model.html", idata=idata, max_draws=200)
 
 Click a variable to see a histogram of its posterior or prior draws. If both are present, the inspector starts on the posterior and offers a source selector. Array variables have a selector for each dimension. The exporter matches variables by name, shape, and declared dimension names and uses the coordinate labels from the inference result.
 
+Select **Compare prior and posterior** to see both on the same density or probability axis. The comparison uses the model's prior curve when available and prior draws otherwise. Grouped coefficients offer a forest plot of posterior medians and 90% equal-tailed intervals. The group index node shows observation counts by label, and the selected group carries across the coefficient and relationship views. One-dimensional draws with ordered date coordinates offer a time path view with up to 20 retained draws.
+
 `max_draws` defaults to 500 per variable, group, and coordinate. When a group has more samples, the exporter takes evenly spaced draws across the flattened chains. Use zero to omit draws from the HTML.
 
 The example below exports once before sampling to demonstrate what the model alone provides. Open `reports/regression_after_fitting.html` to compare the prior and posterior in one report. Click `beta` to see the shared prior curve, then switch between `length` and `width` in the draw histograms.
@@ -58,6 +60,8 @@ Select a deterministic variable or a supported likelihood parameter and open **R
 Run `uv run python examples/relationship_regression.py` for `reports/linear_relationships.html` and `reports/grouped_relationships.html`. In the first, open `mu`, the inline mean on `y`, and `x_squared`. In the grouped report, open `log_odds` and `probability` and choose a group. For the two-feature regression, open `mu` in `reports/regression_after_fitting.html` and switch between a surface and a 2D slice.
 
 The exporter recognizes one or two numeric predictors, row-by-feature design matrices in matrix–vector products, grouped coefficients, and pointwise operations such as arithmetic, powers, logs, and sigmoid. Reductions over the observation axis are unavailable on a grid. Integer predictors use discrete settings. The report uses finite data ranges by default.
+
+An inline likelihood expression of the form `intercept + slope * x` can also use a fixed, row-aligned numeric vector as `x`. The report labels an unnamed vector **Predictor**. Set `include_observed_points=True` to embed aligned observation rows for supported one-axis relationships and ordered counts in masked Poisson switchpoint models. On a Binomial probability plot, the observed layer shows successes divided by the trial count for each row when those counts are available. In a switchpoint survey subset, the chart plots the sampled coordinates. When PyMC reconstructs imputed rows, the chart marks those coordinates as gaps. `max_values=0` omits the row-level observations.
 
 You can select a slice with the `relationships` export option. Map a deterministic name or a `(variable, parameter)` pair to settings with `axes` and `fixed`. Each axis names a PyMC variable and can specify a feature coordinate and range. Fixed inputs use variable names or `(variable, feature)` pairs. This example varies the `length` column of the two-feature regression and fixes the `width` column.
 

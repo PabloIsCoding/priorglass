@@ -113,13 +113,21 @@ function showModelChart(node) {
   selectMarginal();
 }
 
-function showDraws(groups) {
+function showDraws(node, groups, groupEntry) {
   const sources = Object.keys(groups);
   const titles = { posterior: "Posterior draws", prior: "Prior draws" };
   const panel = section(sources.length > 1 ? "Inference draws" : titles[sources[0]]);
   const source = sources.length > 1
     ? drawSelector(panel, "Draw source", sources.map(key => titles[key]))
     : null;
+  const canCompare = Boolean(groups.posterior && (node.chart || groups.prior));
+  let compare;
+  if (canCompare) {
+    const label = append(panel, "label");
+    compare = append(label, "input");
+    compare.type = "checkbox";
+    append(label, "span", " Compare prior and posterior");
+  }
   const coordinates = append(panel, "div", undefined, "draw-coordinates");
   const status = append(panel, "p", undefined, "muted");
   status.setAttribute("role", "status");
@@ -127,15 +135,27 @@ function showDraws(groups) {
   const selectedLabels = new Map();
 
   function selectSource() {
-    const data = groups[sources[source?.selectedIndex ?? 0]];
+    const data = groups[compare?.checked ? "posterior" : sources[source?.selectedIndex ?? 0]];
+    if (source) source.parentElement.hidden = Boolean(compare?.checked);
     coordinates.replaceChildren();
     const selectors = data.axes.map(axis => {
       const select = drawSelector(coordinates, axis.name, axis.labels);
-      const previous = axis.labels.indexOf(selectedLabels.get(axis.name));
+      const [groupId, group] = groupEntry ?? [];
+      const linked = group && data.axes.length === 1;
+      if (linked) select.classList.add("group-coordinate");
+      const current = linked ? group.labels[groupSelection.get(groupId)] : undefined;
+      const previous = axis.labels.indexOf(current ?? selectedLabels.get(axis.name));
       if (previous !== -1) select.selectedIndex = previous;
       selectedLabels.set(axis.name, axis.labels[select.selectedIndex]);
       select.addEventListener("change", () => {
         selectedLabels.set(axis.name, axis.labels[select.selectedIndex]);
+        if (linked) {
+          const index = group.labels.indexOf(axis.labels[select.selectedIndex]);
+          if (index >= 0) {
+            groupSelection.set(groupId, index);
+            details.querySelector(".forest-plot")?.dispatchEvent(new Event("group-selection"));
+          }
+        }
         selectCoordinate();
       });
       return select;
@@ -146,6 +166,35 @@ function showDraws(groups) {
         (index, select, dim) => index * data.axes[dim].labels.length + select.selectedIndex, 0,
       );
       const values = data.values[row].filter(Number.isFinite);
+      if (compare?.checked) {
+        const selected = selectors.map((select, dim) => data.axes[dim].labels[select.selectedIndex]);
+        const prior = matchingPrior(node.chart, data.axes, selected);
+        const saved = groups.prior;
+        const priorRow = saved?.axes.length === data.axes.length
+          ? saved.axes.reduce((offset, axis, dim) => {
+            const index = axis.name === data.axes[dim].name ? axis.labels.indexOf(selected[dim]) : -1;
+            return offset < 0 || index < 0 ? -1 : offset * axis.labels.length + index;
+          }, 0) : -1;
+        const priorValues = saved?.values[priorRow]?.filter(Number.isFinite);
+        const discrete = prior ? prior.kind === "mass" : /^(?:u?int|bool)/.test(node.dtype);
+        const available = Boolean(values.length && (prior || priorValues?.length));
+        plot.hidden = !available;
+        status.textContent = available
+          ? values.length + " of " + data.total + " posterior draws shown"
+          : "Prior and posterior values are needed at this coordinate.";
+        if (available) {
+          Plotly.react(plot, comparisonTraces(prior, priorValues, values, discrete), {
+            barmode: "overlay",
+            margin: { t: 10, r: 12, b: 45, l: 64 },
+            xaxis: { title: { text: "Value" } },
+            yaxis: { title: { text: discrete ? "Probability" : "Density" } },
+            legend: { orientation: "h" },
+          }, chartConfig);
+        } else if (plot.classList.contains("js-plotly-plot")) {
+          Plotly.purge(plot);
+        }
+        return;
+      }
       status.textContent = values.length
         ? values.length + " of " + data.total + " draws shown"
         : "No plottable draws at this coordinate.";
@@ -161,6 +210,7 @@ function showDraws(groups) {
   }
 
   source?.addEventListener("change", selectSource);
+  compare?.addEventListener("change", selectSource);
   selectSource();
 }
 
@@ -251,7 +301,11 @@ function showNode(node, trigger) {
   const role = document.getElementById("inspector-role");
   role.textContent = labels[node.role];
   role.style.color = colors[node.role];
-  const dataPlot = node.role === "Observed" || node.role === "Data" ? showDataSummary(node) : null;
+  const groups = model.relationships?.group_summaries ?? {};
+  const ownGroup = groups[node.id];
+  if (ownGroup?.counts) showGroupCounts(node.id, ownGroup);
+  const dataPlot = !ownGroup?.counts && (node.role === "Observed" || node.role === "Data")
+    ? showDataSummary(node) : null;
   description(details, [
     ["Type", node.dtype ?? "Unavailable"],
     ["Shape", node.shape === null ? "Unavailable" : node.shape.length
@@ -271,12 +325,19 @@ function showNode(node, trigger) {
   if (dataPlot) renderChart(dataPlot, {
     kind: "binned", ...node.summary.histogram, color: colors[node.role],
   });
+  if (node.ordered_observations) showOrderedObservations(node);
   if (node.distribution && !parents.length) showModelChart(node);
   for (const entry of model.relationships?.targets[node.id] ?? []) {
     showRelationship(node, entry, model.relationships);
   }
   const draws = model.draws?.[node.id];
-  if (draws) showDraws(draws);
+  if (draws) {
+    const groupEntry = Object.entries(groups).find(([, group]) =>
+      group?.coefficients.includes(node.id));
+    if (groupEntry) showForest(node, draws.posterior, ...groupEntry);
+    showPaths(node, draws);
+    showDraws(node, draws, groupEntry);
+  }
   inspector.scrollTop = 0;
 }
 

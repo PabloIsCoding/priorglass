@@ -27,9 +27,9 @@ def sample(model, entry):
             return None, "Model only"
         if entry == "stochastic-volatility":
             prior = pm.sample_prior_predictive(
-                draws=PRIOR_DRAWS, var_names=["volatility"], random_seed=SEED
+                draws=PRIOR_DRAWS, var_names=["volatility", "exp_volatility"], random_seed=SEED
             )
-            return prior, f"Prior draws for volatility ({PRIOR_DRAWS}, seed {SEED})"
+            return prior, f"Prior draws for log-volatility and scale ({PRIOR_DRAWS}, seed {SEED})"
         prior = pm.sample_prior_predictive(
             draws=PRIOR_DRAWS, var_names=[rv.name for rv in model.free_RVs], random_seed=SEED
         )
@@ -96,6 +96,7 @@ def build(key, output):
             output / f"{key}.html",
             idata=idata,
             include_predictive=key == "radon",
+            include_observed_points=key.startswith("linear-regression") or key == "coal-disasters",
             max_draws=MAX_DRAWS,
         )
         report_written = True

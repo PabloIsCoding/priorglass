@@ -4,10 +4,12 @@ import re
 import arviz as az
 import numpy as np
 import pymc as pm
+import pytensor.tensor as pt
 import pytest
 import xarray as xr
 
 from pymc_visualizer import export_html
+from pymc_visualizer._expressions import array_constant, inspect_expression
 
 
 def payload(report):
@@ -15,6 +17,173 @@ def payload(report):
         r'<script id="model-data" type="application/json">(.*?)</script>', report, re.S
     )
     return json.loads(match[1])
+
+
+def test_unnamed_predictor_skips_nonbinary_expressions(tmp_path):
+    with pm.Model() as model:
+        a = pm.Normal("a")
+        b = pm.Normal("b")
+        c = pm.Normal("c")
+        x = np.arange(12.0)
+        pm.Normal("sum", mu=pt.add(a, b * x, c), observed=x)
+        pm.Normal("product", mu=a + pt.mul(b, c, x), observed=x)
+
+    report = export_html(model, tmp_path / "model.html", include_observed_points=True)
+    description = payload(report.read_text(encoding="utf-8"))
+    nodes = {node["name"]: node for node in description["nodes"]}
+    assert nodes["sum"]["distribution"]["parameters"][0]["expression"] == (
+        "a + b * fixed array (shape 12) + c"
+    )
+    assert nodes["product"]["distribution"]["parameters"][0]["expression"] == (
+        "a + b * c * fixed array (shape 12)"
+    )
+    assert not description.get("relationships", {}).get("targets")
+
+
+def test_failed_expression_does_not_supply_an_unnamed_predictor(tmp_path):
+    with pm.Model() as model:
+        a = pm.Normal("a")
+        b = pm.Normal("b")
+        c = pm.Normal("c")
+        x = np.arange(10.0, 22.0)
+        unsupported = pm.Deterministic("unsupported", x + pt.abs(a))
+        pm.Normal("scalar", mu=a + b * c, observed=x)
+        pm.Normal("regression", mu=a + b * x, observed=x)
+
+    constants = {}
+    leaf, note = inspect_expression(pt.as_tensor_variable(x), {}, constants)
+    assert note is None
+    before = set(constants)
+    failed, note = inspect_expression(unsupported, {a: "a"}, constants)
+    assert failed is None
+    assert note.startswith("Unsupported operation:")
+    assert set(constants) == before
+    np.testing.assert_array_equal(array_constant(leaf, constants), x)
+
+    idata = az.from_dict(posterior={"a": [[1.0]], "b": [[2.0]], "c": [[3.0]]})
+    report = export_html(model, tmp_path / "model.html", idata=idata)
+    description = payload(report.read_text(encoding="utf-8"))
+    nodes = {node["name"]: node for node in description["nodes"]}
+    relationships = description["relationships"]
+    scalar = nodes["scalar"]
+    assert scalar["distribution"]["parameters"][0]["expression"] == "a + b * c"
+    assert scalar["id"] not in relationships["targets"]
+    (target,) = relationships["targets"][nodes["regression"]["id"]]
+    plot = relationships["plots"][target["plot"]]
+    assert plot["axes"][0]["label"] == "Predictor"
+    assert plot["axes"][0]["values"][::80] == [10.0, 21.0]
+    assert plot["sources"]["posterior"]["values"][0][0][::80] == [21.0, 43.0]
+
+
+def test_binomial_probability_overlay_uses_aligned_trial_counts(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", [0.0, 1.0, 2.0])
+        trials = pm.Data("trials", np.array([4, 0, 8]))
+        unknown = pm.Poisson("unknown", 10)
+        p = pm.math.sigmoid(x)
+        pm.Binomial("scalar", 10, p, observed=[5, 7, 9])
+        pm.Binomial("varying", trials, p, observed=[2, 0, 6])
+        pm.Binomial("latent", unknown, p, observed=[2, 0, 6])
+
+    report = export_html(model, tmp_path / "model.html", include_observed_points=True)
+    description = payload(report.read_text(encoding="utf-8"))
+    ids = {node["name"]: node["id"] for node in description["nodes"]}
+    targets = description["relationships"]["targets"]
+    scalar, varying, latent = (targets[ids[name]][0] for name in ("scalar", "varying", "latent"))
+    assert scalar["observed_points"] == [{"x": [0.0, 1.0, 2.0], "y": [0.5, 0.7, 0.9]}]
+    assert varying["observed_points"] == [{"x": [0.0, 2.0], "y": [0.5, 0.75]}]
+    assert (
+        scalar["observed_points_label"]
+        == varying["observed_points_label"]
+        == ("Observed proportions")
+    )
+    assert "observed_points" not in latent
+
+
+def test_group_summaries_do_not_require_a_relationship_axis(tmp_path):
+    with pm.Model(coords={"county": ["north", "south", "west"]}) as model:
+        county = pm.Data("county_idx", [0, 0, 1])
+        alpha = pm.Normal("alpha", dims="county")
+        pm.Normal("y", mu=alpha[county], observed=[1.0, 2.0, 3.0])
+
+    idata = az.from_dict(
+        posterior={"alpha": [[[1.0, 2.0, 3.0], [1.5, 2.5, 3.5]]]},
+        coords={"county": ["north", "south", "west"]},
+        dims={"alpha": ["county"]},
+    )
+    for max_values in (50, 0):
+        report = export_html(model, tmp_path / "model.html", idata=idata, max_values=max_values)
+        description = payload(report.read_text(encoding="utf-8"))
+        ids = {node["name"]: node["id"] for node in description["nodes"]}
+        relationships = description["relationships"]
+        assert relationships["plots"] == {}
+        group = relationships["group_summaries"][ids["county_idx"]]
+        assert group["labels"] == ["north", "south", "west"]
+        assert group["coefficients"] == [ids["alpha"]]
+        assert group.get("counts") == ([2, 1, 0] if max_values else None)
+        assert description["draws"][ids["alpha"]]["posterior"]["values"][1] == [2.0, 2.5]
+
+
+def test_switchpoint_subset_omits_unsurveyed_years(tmp_path):
+    with pm.Model() as model:
+        year = np.arange(2000, 2012)
+        switch = pm.DiscreteUniform("switch", lower=year[0], upper=year[-1])
+        early = pm.Exponential("early", 1)
+        late = pm.Exponential("late", 1)
+        rate = pm.math.switch(switch >= year, early, late)
+        surveyed = year % 2 == 0
+        pm.Poisson("counts_observed", mu=rate[surveyed], observed=np.arange(6))
+        pm.Poisson("counts_unobserved", mu=rate[~surveyed])
+
+    report = export_html(model, tmp_path / "model.html", include_observed_points=True)
+    description = payload(report.read_text(encoding="utf-8"))
+    node = next(node for node in description["nodes"] if node["name"] == "counts_observed")
+    assert node["ordered_observations"] == {"x": year[surveyed].tolist(), "y": list(range(6))}
+
+
+@pytest.mark.parametrize(("include_rows", "max_values"), [(False, 50), (True, 50), (True, 0)])
+def test_observation_rows_require_opt_in(tmp_path, include_rows, max_values):
+    with pm.Model() as model:
+        intercept = pm.Normal("intercept")
+        slope = pm.Normal("slope")
+        x = np.arange(10, dtype=float)
+        pm.Normal("y", mu=intercept + slope * x, observed=x[::-1])
+        pm.Normal("two_vectors", mu=intercept + slope * x + x**2, observed=x)
+        switch = pm.DiscreteUniform("switch", lower=0, upper=9)
+        early = pm.Exponential("early", 1)
+        late = pm.Exponential("late", 1)
+        counts = np.ma.array(np.arange(10), mask=x == 2)
+        with pytest.warns(pm.ImputationWarning):
+            pm.Poisson(
+                "counts", mu=pm.math.switch(switch >= x.astype(int), early, late), observed=counts
+            )
+
+    report = export_html(
+        model, tmp_path / "model.html", include_observed_points=include_rows, max_values=max_values
+    )
+    description = payload(report.read_text(encoding="utf-8"))
+    nodes = {node["name"]: node for node in description["nodes"]}
+    relationships = description.get("relationships", {})
+    assert nodes["two_vectors"]["id"] not in relationships.get("targets", {})
+    measured = nodes["counts_observed"]
+    mean = measured["distribution"]["parameters"][0]
+    assert mean["expression"] == "(early if switch >= row coordinate else late)[observed rows]"
+    if max_values:
+        (target,) = relationships["targets"][nodes["y"]["id"]]
+        assert relationships["plots"][target["plot"]]["axes"][0]["label"] == "Predictor"
+        if include_rows:
+            assert target["observed_points"] == [{"x": x.tolist(), "y": x[::-1].tolist()}]
+        else:
+            assert "observed_points" not in target
+    else:
+        assert nodes["y"]["id"] not in relationships.get("targets", {})
+    if include_rows and max_values:
+        assert measured["ordered_observations"] == {
+            "x": x.tolist(),
+            "y": [0, 1, None, 3, 4, 5, 6, 7, 8, 9],
+        }
+    else:
+        assert "ordered_observations" not in measured
 
 
 def test_inference_draws_keep_coordinates_and_graph(tmp_path):
@@ -229,7 +398,11 @@ def test_large_array_shape_preserves_likelihood_expression(tmp_path):
     assert mean["expression"] == "intercept + slope * fixed array (shape 200)"
     assert mean["tree"]["args"][1]["args"][1] == {"op": "array_shape", "shape": [200]}
     targets = data["relationships"]["targets"]
-    assert nodes["y"]["id"] not in targets
+    (relationship,) = targets[nodes["y"]["id"]]
+    plot = data["relationships"]["plots"][relationship["plot"]]
+    assert plot["axes"][0]["label"] == "Predictor"
+    assert plot["axes"][0]["values"][::80] == [1000, 2000]
+    assert "observed_points" not in relationship
     (adjusted,) = targets[nodes["adjusted"]["id"]]
     assert "fixed array" in adjusted["note"]
 
