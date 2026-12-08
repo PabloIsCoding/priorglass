@@ -12,9 +12,15 @@
   <main aria-label="Dependency graph">
     <div id="graph" aria-label="Interactive dependency graph"></div>
     <p id="empty" hidden>This model has no variables to display.</p>
-    <button type="button" class="canvas-control" id="variable-toggle" popovertarget="variable-panel">
-      Variables
-    </button>
+    <div class="canvas-control" id="model-toolbar">
+      <button type="button" id="variable-toggle" popovertarget="variable-panel">Variables</button>
+      <div class="fit-view" id="model-view" role="group" aria-label="Model view" hidden>
+        <button type="button" data-view="before">Before fitting</button>
+        <button type="button" data-view="after">After fitting</button>
+      </div>
+      <span class="fit-view-label" id="static-view" hidden>Before fitting</span>
+      <span id="view-exceptions" class="fit-view-label" role="status" hidden></span>
+    </div>
     <nav id="variable-panel" popover="auto" aria-label="Model variables">
       <input id="variable-filter" type="search" aria-label="Filter variables"
              placeholder="Filter variables" autocomplete="off" autofocus>
@@ -34,6 +40,11 @@
       <div>
         <p id="inspector-role"></p>
         <h2 id="inspector-title"></h2>
+        <div class="fit-view" id="node-view" role="group" aria-label="Node view" hidden>
+          <button type="button" data-view="follow">Follow graph</button>
+          <button type="button" data-view="before">Before fitting</button>
+          <button type="button" data-view="after">After fitting</button>
+        </div>
       </div>
       <button type="button" id="close" autofocus>Close</button>
     </div>

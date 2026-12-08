@@ -41,8 +41,8 @@ function previewScale(min, max) {
   return value => (value / 2 - min / 2) / (max / 2 - min / 2);
 }
 
-function previewDrawBins(draw) {
-  const values = draw.values[0].filter(Number.isFinite);
+function previewDrawBins(row) {
+  const values = row.filter(Number.isFinite);
   let low = Infinity, high = -Infinity;
   for (const value of values) {
     low = Math.min(low, value);
@@ -96,8 +96,7 @@ function previewSeries({ x, y, width, low = x?.[0], high = x?.at(-1), kind }, pl
   return { kind, ticks: previewTicks(low, high), tickInset: 0, path };
 }
 
-function graphPreview(model, node, width) {
-  const { kind } = node.card;
+function graphPreview(model, node, { kind, draw_row }, width) {
   const draws = model.draws?.[node.id];
   if (kind === "prior") {
     const chart = node.chart;
@@ -105,7 +104,8 @@ function graphPreview(model, node, width) {
   }
   if (kind === "histogram") return previewSeries({ ...node.summary.histogram, kind: "binned" }, width);
   if (kind === "posterior" || kind === "priorDraws") {
-    return previewSeries(previewDrawBins(draws[kind === "posterior" ? "posterior" : "prior"]), width);
+    const draw = draws[kind === "posterior" ? "posterior" : "prior"];
+    return previewSeries(previewDrawBins(draw.values[draw_row]), width);
   }
   if (kind === "counts") {
     const { labels, counts } = model.relationships.group_summaries[node.id];
@@ -189,7 +189,7 @@ function paintGroupPreview(ctx, series, width, y, color) {
 
 function attachGraphPreviews(graph, container, model, nodes) {
   let canvas, ctx;
-  const seriesById = new Map();
+  const seriesByCard = new WeakMap();
   graph.on("render", () => {
     const zoom = graph.zoom();
     if (zoom < previewLabelZoom) {
@@ -214,7 +214,7 @@ function attachGraphPreviews(graph, container, model, nodes) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     for (const element of graph.nodes()) {
       const node = nodes.get(element.id());
-      const preview = node.card;
+      const preview = activeCard(node);
       if (!preview) continue;
       const position = element.renderedPosition();
       const cardWidth = element.data("width");
@@ -225,6 +225,13 @@ function attachGraphPreviews(graph, container, model, nodes) {
           top + cardHeight * zoom <= 0) continue;
       ctx.setTransform(zoom * ratio, 0, 0, zoom * ratio, (left + 9 * zoom) * ratio, top * ratio);
       const innerWidth = cardWidth - 18;
+      const override = viewOverride(node);
+      if (override) {
+        ctx.font = previewTickFont;
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#04645a";
+        ctx.fillText(override, innerWidth, cardHeight - 5, innerWidth);
+      }
       ctx.font = previewFont;
       ctx.textAlign = "left";
       ctx.fillStyle = "#172f32";
@@ -236,8 +243,10 @@ function attachGraphPreviews(graph, container, model, nodes) {
       if (!preview.kind || zoom < previewPlotZoom) continue;
       ctx.fillStyle = "#506568";
       previewText(ctx, preview.source, 0, y, innerWidth);
-      if (!seriesById.has(node.id)) seriesById.set(node.id, graphPreview(model, node, innerWidth));
-      const series = seriesById.get(node.id);
+      if (!seriesByCard.has(preview)) {
+        seriesByCard.set(preview, graphPreview(model, node, preview, innerWidth));
+      }
+      const series = seriesByCard.get(preview);
       const color = preview.kind === "forest" || preview.kind === "posterior"
         ? colors.Deterministic : colors[node.role];
       if (series.kind === "forest" || series.kind === "counts") {

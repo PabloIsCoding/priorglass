@@ -55,7 +55,25 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   font-size: .875rem;
   box-shadow: 0 2px 6px #112c3414;
 }
-#variable-toggle { left: var(--inset); }
+#model-toolbar {
+  left: var(--inset);
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  box-shadow: none;
+}
+.fit-view { display: inline-flex; gap: .2rem; }
+.fit-view button { padding: .35rem .5rem; }
+.fit-view button[aria-pressed="true"] { background: #e0f2ec; border-color: var(--accent); }
+.fit-view-label {
+  padding: .35rem .45rem;
+  border-radius: .35rem;
+  background: var(--paper);
+  color: var(--muted);
+}
+.fit-view[hidden], .fit-view-label[hidden] { display: none; }
+#node-view { margin-top: .5rem; font-size: .8rem; flex-wrap: wrap; }
+.node-view-label { margin-left: auto; font-size: .75rem; color: var(--accent); }
 .controls {
   right: var(--inset);
   display: flex;
@@ -104,6 +122,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   text-align: left;
   overflow-wrap: anywhere;
 }
+#variables li:not([hidden]) { display: flex; align-items: center; gap: .45rem; }
+#variables .node-view-label { flex: none; }
 .swatch {
   display: inline-block;
   width: .72rem;
@@ -183,6 +203,8 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
 .plot .js-plotly-plot { max-width: 100%; }
 
 @media (max-width: 620px) {
+  #model-toolbar { right: var(--inset); flex-wrap: wrap; }
+  .controls, #variable-panel { top: calc(var(--inset) * 2 + var(--control-height) + 1.5rem); }
   dialog {
     inset: auto var(--inset) var(--inset);
     width: auto;
@@ -210,7 +232,7 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
 }
 .equation-text code { margin-top: .35rem; }
 
-#inspector.relationship-expanded {
+#inspector.relationship-expanded:has(.relationship[open]) {
   width: min(64rem, calc(100vw - var(--inset) * 2));
 }
 

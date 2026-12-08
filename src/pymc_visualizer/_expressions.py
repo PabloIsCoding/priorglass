@@ -2,6 +2,7 @@
 
 import numpy as np
 from pytensor.compile.ops import ViewOp
+from pytensor.graph import ancestors
 from pytensor.scalar.basic import ScalarConstant
 from pytensor.tensor.basic import ScalarFromTensor, TensorFromScalar
 from pytensor.tensor.blockwise import Blockwise
@@ -76,10 +77,16 @@ def _is_matmul(op):
     return isinstance(op, Dot) or isinstance(op, Blockwise) and isinstance(op.core_op, Dot)
 
 
-def _matrix_vector(op, product, refs):
-    if tuple(op.new_order) != (0,) or not product.owner or product in refs:
+def _matmul_operands(var, refs):
+    if not var.owner:
         return None
-    if not _is_matmul(product.owner.op):
+    op = var.owner.op
+    if _is_matmul(op):
+        return var.owner.inputs
+    if not isinstance(op, DimShuffle) or tuple(op.new_order) != (0,):
+        return None
+    (product,) = var.owner.inputs
+    if product in refs or not product.owner or not _is_matmul(product.owner.op):
         return None
     matrix, column = product.owner.inputs
     if (
@@ -94,6 +101,45 @@ def _matrix_vector(op, product, refs):
         # promotion to a column matrix and removal of the final unit axis.
         return matrix, column.owner.inputs[0]
     return None
+
+
+def _feature_vectors(coefficient, nodes, width):
+    """Follow a feature vector through operations that preserve its coordinate order."""
+    pending = [coefficient]
+    visited = set()
+    while pending:
+        var = pending.pop()
+        if var in visited or var.ndim != 1:
+            continue
+        visited.add(var)
+        node = nodes.get(var)
+        if node is not None:
+            if node["role"] not in {"Free", "Deterministic"}:
+                continue
+            if node["shape"][0] not in (None, width):
+                continue
+            if not node["dims"] or node["dims"][0] is None:
+                yield node["id"]
+        if var.owner and isinstance(var.owner.op, Elemwise | ViewOp):
+            pending.extend(var.owner.inputs)
+
+
+def coefficient_feature_dims(model, nodes):
+    """Find the named design-matrix axes contracted with each coefficient vector."""
+    nodes = {model[node["name"]]: node for node in nodes}
+    dimensions = {}
+    for var in ancestors(nodes):
+        operands = _matmul_operands(var, nodes)
+        if operands is None:
+            continue
+        matrix, coefficient = operands
+        data = nodes.get(matrix)
+        if data is None or data["role"] != "Data" or matrix.ndim != 2 or coefficient.ndim != 1:
+            continue
+        if len(data["dims"]) == 2 and (feature := data["dims"][1]) is not None:
+            for node_id in _feature_vectors(coefficient, nodes, data["shape"][1]):
+                dimensions.setdefault(node_id, set()).add(feature)
+    return dimensions
 
 
 def _expression(var, refs, budget, constants):
@@ -143,21 +189,16 @@ def _expression(var, refs, budget, constants):
             "args": [_expression(operand, refs, budget, constants)],
             "options": options,
         }
+    if operands := _matmul_operands(var, refs):
+        return {
+            "op": "matmul",
+            "args": [_expression(arg, refs, budget, constants) for arg in operands],
+        }
     if isinstance(op, DimShuffle):
-        if pair := _matrix_vector(op, inputs[0], refs):
-            return {
-                "op": "matmul",
-                "args": [_expression(arg, refs, budget, constants) for arg in pair],
-            }
         return {
             "op": "dimshuffle",
             "args": [_expression(inputs[0], refs, budget, constants)],
             "options": {"order": tuple("x" if axis == "x" else int(axis) for axis in op.new_order)},
-        }
-    if _is_matmul(op):
-        return {
-            "op": "matmul",
-            "args": [_expression(arg, refs, budget, constants) for arg in inputs],
         }
     if isinstance(op, Elemwise):
         raw_name = str(op.scalar_op)

@@ -123,7 +123,7 @@ def _logp_grid(rv):
     return ("mass" if discrete else "density"), x, y
 
 
-def model_chart(var, params, dims, coords):
+def model_chart(var, params, dims, coords, describe_axis):
     """Keep shared marginals once and index differing curves by model coordinate."""
     try:
         rv = _marginal_variable(var, params)
@@ -160,7 +160,13 @@ def model_chart(var, params, dims, coords):
             labels = coords.get(dim)
             if labels is None or len(labels) != size:
                 labels = range(size)
-            axes.append({"name": dim or f"Axis {axis + 1}", "labels": list(map(str, labels))})
+            axes.append(
+                {
+                    "position": axis,
+                    "name": dim or f"Axis {axis + 1}",
+                    **describe_axis(labels),
+                }
+            )
         return {"axes": axes, "curves": curves, "indices": indices}
     except (
         NotImplementedError,

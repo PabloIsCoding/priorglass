@@ -178,11 +178,9 @@ def inspect_linear(page, named_predictor):
 def inspect_radon(page):
     expect(page.locator(".graph-previews")).to_be_visible()
     cards = page.evaluate("""() => Object.fromEntries(
-      JSON.parse(document.getElementById("model-data").textContent).nodes.map(
-        node => [node.name, node.card]
-      )
+      model.nodes.map(node => [node.name, activeCard(node)])
     )""")
-    assert cards["mu_a"]["source"] == "Model prior · density"
+    assert cards["mu_a"]["source"] == "Posterior draws"
     assert cards["alpha"]["lines"] == ["Normal(mu_a, sigma_a)", "county × 4 · conditional"]
     assert cards["alpha"]["source"] == "Posterior · 94% HDI"
     assert cards["county_idx"]["source"] == "Rows per group"
@@ -229,6 +227,13 @@ def inspect_radon(page):
         "Prior draws",
         "Posterior draws",
     ]
+    view = page.get_by_role("group", name="Model view")
+    view.get_by_role("button", name="Before fitting").click()
+    expect(county.locator("option:checked")).to_have_text("Anoka")
+    expect(forest).to_have_count(0)
+    view.get_by_role("button", name="After fitting").click()
+    expect(county.locator("option:checked")).to_have_text("Anoka")
+    expect(forest.locator(".point")).to_have_count(4)
     y = select_variable(page, "y_like")
     y.get_by_text("Open relationship plot", exact=True).click()
     plot = y.locator(".relationship-plot")

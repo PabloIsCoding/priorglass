@@ -1,4 +1,4 @@
-"""Export the same two-feature regression before and after fitting."""
+"""Export before- and after-fitting views of a two-feature regression in one report."""
 
 from pathlib import Path
 
@@ -23,7 +23,6 @@ def main():
         mu = pm.Deterministic("mu", alpha + x @ beta, dims="row")
         pm.Normal("y", mu=mu, sigma=sigma, observed=response, dims="row")
 
-        print(export_html(model, output / "regression_before_fitting.html"))
         prior = pm.sample_prior_predictive(draws=150, random_seed=42)
         idata = pm.sample(
             draws=150,
@@ -36,7 +35,7 @@ def main():
         )
 
     idata.extend(prior)
-    print(export_html(model, output / "regression_after_fitting.html", idata=idata, max_draws=200))
+    print(export_html(model, output / "fitted_regression.html", idata=idata, max_draws=200))
 
 
 if __name__ == "__main__":

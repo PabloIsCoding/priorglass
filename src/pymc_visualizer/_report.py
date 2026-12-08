@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Mapping
+from functools import partial
 from importlib.resources import files
 from pathlib import Path
 from string import Template
@@ -9,7 +10,9 @@ from string import Template
 from arviz import InferenceData
 from pymc import Model
 
-from ._draws import describe_draws, describe_forests
+from ._coordinates import describe_coordinates, describe_model_coordinates
+from ._draws import DrawAlignment, describe_draws, describe_forests
+from ._expressions import coefficient_feature_dims
 from ._layout import describe_layout
 from ._model import describe_model
 from ._previews import describe_previews
@@ -17,6 +20,23 @@ from ._relationships import describe_relationships
 from ._views import describe_switch_views
 
 _ASSETS = files("pymc_visualizer").joinpath("assets")
+
+
+def _mark_fitted_nodes(nodes, draws, relationships):
+    targets = relationships.get("targets", {})
+    plots = relationships.get("plots", {})
+    for node in nodes:
+        posterior = draws.get(node["id"], {}).get("posterior", {})
+        if (
+            posterior.get("forest")
+            or any(value is not None for row in posterior.get("values", []) for value in row)
+            or any(
+                "posterior" in entry.get("predictive", {})
+                or "posterior" in plots.get(entry.get("plot"), {}).get("sources", {})
+                for entry in targets.get(node["id"], [])
+            )
+        ):
+            node["has_posterior"] = True
 
 
 def export_html(
@@ -45,11 +65,18 @@ def export_html(
     Existing files at `path` are overwritten.
     """
     constants = {}
-    description = describe_model(model, max_values, constants)
+    object_keys = {}
+    model_axis = partial(describe_model_coordinates, object_keys=object_keys)
+    draw_axis = partial(describe_coordinates, object_keys=object_keys)
+    description = describe_model(model, max_values, constants, model_axis)
     describe_switch_views(
         model, description["nodes"], constants, include_observed_points and max_values > 0
     )
-    draws = describe_draws(description["nodes"], idata, max_draws)
+    feature_dims = (
+        coefficient_feature_dims(model, description["nodes"]) if idata is not None else {}
+    )
+    alignment = DrawAlignment(model.coords, feature_dims)
+    draws = describe_draws(description["nodes"], idata, max_draws, alignment, draw_axis)
     if draws:
         description["draws"] = draws
     functions = describe_relationships(
@@ -62,8 +89,11 @@ def export_html(
         include_predictive,
         include_observed_points,
         constants,
+        model_axis,
+        alignment,
     )
     describe_forests(description["nodes"], draws, idata, functions.get("group_summaries", {}))
+    _mark_fitted_nodes(description["nodes"], draws, functions)
     if functions:
         description["relationships"] = functions
     describe_previews(description)

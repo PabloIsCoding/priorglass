@@ -29,7 +29,8 @@ function graphElements(nodes, edges, positions = {}) {
     ...nodes.map(node => {
       const minWidth = node.card ? 152 : 136;
       const width = Math.max(minWidth, Math.min(256, Array.from(node.name).length * 9 + 18));
-      const height = cardHeight(node.card);
+      const height = Math.max(cardHeight(node.card), cardHeight(node.fitted_card ?? node.card))
+        + (node.has_posterior ? 16 : 0);
       return {
         data: { id: node.id, label: node.name, width, height, labelWidth: width - 16,
           labelOffset: node.card ? 12 - height / 2 : 0 },

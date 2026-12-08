@@ -588,13 +588,21 @@ def test_inference_draws_keep_coordinates_and_graph(tmp_path):
     assert "<length>" not in html
     fitted = payload(html)
     draws = fitted.pop("draws")
-    assert fitted == plain
+    assert fitted["edges"] == plain["edges"]
+    assert [
+        {key: value for key, value in node.items() if key not in {"has_posterior", "fitted_card"}}
+        for node in fitted["nodes"]
+    ] == plain["nodes"]
+    assert [node["name"] for node in fitted["nodes"] if node.get("has_posterior")] == ["beta"]
+    card = next(node["fitted_card"] for node in fitted["nodes"] if node["name"] == "beta")
+    assert card["draw_row"] == 0
+    assert card["lines"][-1] == "site=a, feature=width"
     ids = {node["name"]: node["id"] for node in fitted["nodes"]}
     assert draws[ids["beta"]]["posterior"] == {
         "total": 6,
         "axes": [
-            {"name": "site", "labels": ["a", "b"]},
-            {"name": "feature", "labels": ["width", "<length>"]},
+            {"position": 0, "name": "site", "labels": ["a", "b"]},
+            {"position": 1, "name": "feature", "labels": ["width", "<length>"]},
         ],
         "values": [[0.0, 8.0, 20.0], [None, 10.0, 22.0], [1.0, 9.0, 21.0], [3.0, 11.0, 23.0]],
     }
@@ -848,6 +856,17 @@ def test_discrete_uniform_prior_includes_both_bounds(tmp_path):
     assert singleton["chart"] == {"kind": "mass", "x": [4], "y": [1.0]}
 
 
+@pytest.mark.parametrize("dtype", ["timedelta64", "timedelta64[D]"])
+def test_unsampled_prior_preserves_duration_labels(tmp_path, dtype):
+    lags = np.array([1, 2], dtype=dtype)
+    with pm.Model(coords={"lag": lags}) as model:
+        pm.Normal("coefficient", mu=[1.0, 9.0], sigma=0.1, dims="lag")
+
+    report = export_html(model, tmp_path / "lags.html")
+    (node,) = payload(report.read_text())["nodes"]
+    assert node["chart"]["axes"][0]["labels"] == list(map(str, lags))
+
+
 def test_root_distributions_before_and_after_fitting(tmp_path):
     with pm.Model(coords={"feature": ["length", "width"]}) as model:
         pm.Normal("beta", 0, 1, dims="feature")
@@ -877,7 +896,7 @@ def test_root_distributions_before_and_after_fitting(tmp_path):
     )
     for name in ("scaled", "correlated"):
         chart = nodes[name]["chart"]
-        assert chart["axes"] == [{"name": "feature", "labels": ["length", "width"]}]
+        assert chart["axes"] == [{"position": 0, "name": "feature", "labels": ["length", "width"]}]
         assert chart["indices"] == [0, 1]
         assert chart["curves"][0] == normal
         second = chart["curves"][1]

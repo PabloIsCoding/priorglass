@@ -13,5 +13,5 @@ Read [README.md](README.md) for setup and [ROADMAP.md](ROADMAP.md) for the next 
 One AI model handles planning milestones and reviewing their implementation, while another handles implementation itself.
 
 - Implementer. Build the agreed change, run the checks, and hand over a local report with the node to inspect.
-- Designer/reviewer. Define what the user should be able to see or do. At review, verify that outcome and explain what passes or needs fixing.
+- Designer/reviewer. Define what the user should be able to see or do. At review, verify that outcome and explain what passes or needs fixing and add tests that the implementer will need to pass.
 - When a milestone passes review, add a short entry explaining what shipped and why in the [project history](ROADMAP.md#project-history). Commit when requested.

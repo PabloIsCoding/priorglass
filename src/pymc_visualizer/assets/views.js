@@ -102,19 +102,16 @@ function showForest(node, posterior, selectCoordinate) {
   };
 }
 
-function showPaths(node, groups) {
-  const sources = Object.keys(groups).filter(source => {
-    const { axes } = groups[source];
-    if (axes.length !== 1 || axes[0].labels.length < 2) return false;
-    const dates = axes[0].labels.map(label =>
-      /^\d{4}-\d{2}-\d{2}(?:$|[T ])/.test(label) ? Date.parse(label) : NaN);
-    return dates.every((date, index) => Number.isFinite(date) && (!index || date > dates[index - 1]));
-  });
+function showPaths(node, groups, state) {
+  const sources = Object.keys(groups).filter(source => groups[source].time);
   if (!sources.length) return;
   const panel = section("Paths over time");
   const fold = append(panel, "details");
   append(fold, "summary", "Open time paths");
+  fold.open = Boolean(state.open);
   fold.addEventListener("toggle", () => {
+    if (!fold.isConnected) return;
+    state.open = fold.open;
     if (!fold.open || fold.querySelector(".plot")) return;
     const source = drawSelector(fold, "Path source", sources.map(key =>
       key === "prior" ? "Prior paths" : "Posterior paths"));
@@ -123,12 +120,21 @@ function showPaths(node, groups) {
     const plot = append(fold, "div", undefined, "plot time-path-plot");
     function render() {
       const key = sources[source.selectedIndex];
-      const { axes, values, total } = groups[key];
+      const { axes, values, total, time } = groups[key];
+      const axis = axes[0];
+      const label = plotLabel(axis.name);
+      const dates = axis.labels.map(plotLabel);
+      const dateAxis = time.scale === "date";
+      // ISO strings keep Plotly from shifting numeric dates into the browser's time zone.
+      const x = dateAxis ? time.x.map(timestamp => new Date(timestamp).toISOString()) : time.x;
+      const unit = dateAxis ? (time.utc ? " (UTC)" : "")
+        : time.scale === "elapsed" ? " (seconds since first timestamp)" : " (timestamp order)";
       const count = Math.min(20, values[0].length);
       const traces = Array.from({ length: count }, (_, index) => {
         const sample = count === 1 ? 0 : Math.floor(index * (values[0].length - 1) / (count - 1));
         return {
-          type: "scatter", mode: "lines", x: axes[0].labels, y: values.map(row => row[sample]),
+          type: "scatter", mode: "lines", x, y: values.map(row => row[sample]),
+          customdata: dates, hovertemplate: "%{customdata}<br>%{y}",
           opacity: 0.55, line: { color: colors[node.role], width: 1.5 },
           name: "Draw " + (sample + 1), connectgaps: false,
         };
@@ -137,7 +143,7 @@ function showPaths(node, groups) {
         " · " + count + " of " + total + " draws shown";
       Plotly.react(plot, traces, {
         showlegend: false, margin: { t: 10, r: 15, l: 55, b: 50 },
-        xaxis: { title: { text: plotLabel(axes[0].name) }, type: "date" },
+        xaxis: { title: { text: label + unit }, type: dateAxis ? "date" : "linear" },
         yaxis: { title: { text: plotLabel(node.name) }, automargin: true },
       }, chartConfig);
     }
@@ -168,16 +174,59 @@ function showOrderedObservations(node) {
   }, chartConfig);
 }
 
-function matchingPrior(chart, axes, labels) {
-  if (!chart?.axes) return chart;
-  if (chart.axes.length !== axes.length) return null;
+function coordinateIndex(target, source, index, savedSources = false) {
+  if (target === source) return index;
+  const savedLabels = target.saved_coordinates || source.saved_coordinates ||
+    (savedSources && (target.position == null || target.position !== source.position));
+  if (savedLabels && (!savedSources || target.name !== source.name)) return -1;
+  const sourceKeys = coordinateKeys(source, savedLabels);
+  const targetKeys = coordinateKeys(target, savedLabels);
+  if (!sourceKeys || !targetKeys) return -1;
+  const key = sourceKeys[index];
+  if (key == null) return -1;
+  const match = targetKeys.indexOf(key);
+  return match >= 0 && targetKeys.lastIndexOf(key) === match &&
+    sourceKeys.indexOf(key) === index && sourceKeys.lastIndexOf(key) === index ? match : -1;
+}
+
+function coordinateKeys(axis, savedLabels) {
+  if (savedLabels && axis.saved_keys !== undefined) return axis.saved_keys;
+  return axis.keys ?? axis.labels.map(label => "label:" + label);
+}
+
+function matchingAxes(target, source, savedSources) {
+  const matches = target.map(axis => source.findIndex(other =>
+    axis === other || (axis.position != null && axis.position === other.position)));
+  if (!savedSources) return matches;
+  // Only saved arrays can identify an otherwise unbound dimension by its name.
+  // Reserve every known position first so a name cannot claim the same source axis.
+  target.forEach((axis, i) => {
+    if (matches[i] >= 0) return;
+    const j = source.findIndex(other => axis.name === other.name &&
+      (axis.position == null || other.position == null));
+    if (j >= 0 && !matches.includes(j)) matches[i] = j;
+  });
+  return matches;
+}
+
+function matchingCoordinateRow(targetAxes, sourceAxes, indices, savedSources = false) {
+  if (targetAxes.length !== sourceAxes.length) return -1;
+  const axes = matchingAxes(targetAxes, sourceAxes, savedSources);
   let row = 0;
-  for (const [dimension, axis] of chart.axes.entries()) {
-    const index = axis.labels.indexOf(labels[dimension]);
-    if (index < 0 || !axis.labels.every(label => axes[dimension].labels.includes(label))) return null;
+  for (const [i, axis] of targetAxes.entries()) {
+    const dim = axes[i];
+    if (dim < 0) return -1;
+    const index = coordinateIndex(axis, sourceAxes[dim], indices[dim], savedSources);
+    if (index < 0) return -1;
     row = row * axis.labels.length + index;
   }
-  return chart.curves[chart.indices[row]];
+  return row;
+}
+
+function matchingPrior(chart, axes, indices) {
+  if (!chart?.axes) return chart;
+  const row = matchingCoordinateRow(chart.axes, axes, indices);
+  return row < 0 ? null : chart.curves[chart.indices[row]];
 }
 
 function comparisonTraces(prior, priorDraws, posterior, discrete) {

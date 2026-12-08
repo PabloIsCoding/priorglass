@@ -23,7 +23,76 @@ const details = document.getElementById("details");
 const variablePanel = document.getElementById("variable-panel");
 const variableToggle = document.getElementById("variable-toggle");
 const variableFilter = document.getElementById("variable-filter");
+const modelView = document.getElementById("model-view");
+const nodeView = document.getElementById("node-view");
+const exceptions = document.getElementById("view-exceptions");
+const fitLabels = { before: "Before fitting", after: "After fitting" };
+const nodeViews = new Map();
+const nodeControls = new Map();
+const fitted = model.nodes.some(node => node.has_posterior);
+let graphView = fitted ? "after" : "before";
+let graph, openNode;
 let opener;
+
+function viewFor(node) {
+  return nodeViews.get(node.id) ?? graphView;
+}
+
+function activeCard(node) {
+  return viewFor(node) === "after" ? node.fitted_card ?? node.card : node.card;
+}
+
+function usableDraws(draws) {
+  return draws && (draws.forest || draws.values.some(row => row.some(Number.isFinite)));
+}
+
+function viewOverride(node) {
+  const view = nodeViews.get(node.id);
+  return view !== graphView ? fitLabels[view] : undefined;
+}
+
+function setPressed(control, selected) {
+  for (const button of control.querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.view === selected));
+  }
+}
+
+function selectView(view, node) {
+  const previousInspectorView = inspector.open ? viewFor(openNode) : null;
+  if (!node) {
+    graphView = view;
+    nodeViews.clear();
+  } else if (view === "follow") {
+    nodeViews.delete(node.id);
+  } else {
+    nodeViews.set(node.id, view);
+  }
+
+  setPressed(modelView, graphView);
+  const count = [...nodeViews.values()].filter(selected => selected !== graphView).length;
+  exceptions.hidden = !count;
+  exceptions.textContent = count + (count === 1 ? " override" : " overrides");
+  graph?.batch(() => {
+    for (const affected of node ? [node] : nodes.values()) {
+      updateVariableSummary(affected);
+      graph.getElementById(affected.id).toggleClass("view-override", Boolean(viewOverride(affected)));
+    }
+  });
+  graph?.forceRender();
+  if (!inspector.open) return;
+  if (viewFor(openNode) !== previousInspectorView) showNode(openNode, opener, true);
+  else setPressed(nodeView, nodeViews.get(openNode.id) ?? "follow");
+}
+
+modelView.hidden = !fitted;
+document.getElementById("static-view").hidden = fitted;
+setPressed(modelView, graphView);
+for (const button of modelView.querySelectorAll("button")) {
+  button.addEventListener("click", () => selectView(button.dataset.view));
+}
+for (const button of nodeView.querySelectorAll("button")) {
+  button.addEventListener("click", () => selectView(button.dataset.view, openNode));
+}
 
 function append(parent, tag, text, className) {
   const element = document.createElement(tag);
@@ -89,7 +158,68 @@ function drawSelector(parent, label, options) {
   return select;
 }
 
-function showModelChart(node) {
+function coordinateSelection(coordinates, modelAxes, savedDraws, [groupId, group] = []) {
+  const sources = Object.values(savedDraws).map(draws => draws.axes);
+  if (modelAxes) sources.push(modelAxes);
+
+  function select(axes, dim, index, explicit) {
+    for (const target of sources) {
+      const saved = axes !== modelAxes && target !== modelAxes;
+      const matches = matchingAxes(target, axes, saved);
+      const match = matches.indexOf(dim);
+      if (match >= 0) {
+        const axis = target[match];
+        if (!explicit && coordinates.has(axis)) continue;
+        const selected = coordinateIndex(axis, axes[dim], index, saved);
+        if (explicit || selected >= 0) coordinates.set(axis, selected);
+      } else if (explicit) {
+        // The selected axis could correspond to any unmatched axis in this source.
+        target.forEach((axis, i) => { if (matches[i] < 0) coordinates.set(axis, -1); });
+      }
+    }
+  }
+  return {
+    index(axis) {
+      if (group && groupSelection.has(groupId)) {
+        return coordinateIndex(axis, group, groupSelection.get(groupId));
+      }
+      if (coordinates.has(axis)) return coordinates.get(axis);
+      return group ? Math.max(0, coordinateIndex(axis, group, 0)) : 0;
+    },
+    set(axes, dim, index) {
+      select(axes, dim, index, true);
+      const groupIndex = group ? coordinateIndex(group, axes[dim], index) : -1;
+      if (groupIndex >= 0) groupSelection.set(groupId, groupIndex);
+      else if (group) groupSelection.delete(groupId);
+    },
+    remember(axes, dim, index) {
+      if (index >= 0 && !coordinates.has(axes[dim])) select(axes, dim, index, false);
+    },
+  };
+}
+
+const unavailableCoordinate = "The selected coordinate is unavailable in this source. Choose a coordinate.";
+
+function syncCoordinateSelectors(axes, selectors, selection) {
+  axes.forEach((axis, index) => {
+    const current = selection.index(axis);
+    selectors[index].selectedIndex = current;
+    selection.remember(axes, index, current);
+  });
+}
+
+function selectedCoordinateRow(axes, selectors) {
+  // The exporter stores one sample series or marginal per coordinate in row-major order.
+  return selectors.reduce((row, select, index) =>
+    row < 0 || select.selectedIndex < 0 ? -1 : row * axes[index].labels.length + select.selectedIndex, 0);
+}
+
+function hideCoordinatePlot(plot) {
+  plot.hidden = true;
+  if (plot.classList.contains("js-plotly-plot")) Plotly.purge(plot);
+}
+
+function showModelChart(node, selection, syncDraws) {
   const panel = section(node.role === "Free" ? "Prior distribution" : "Likelihood distribution");
   const chart = node.chart;
   if (!chart) {
@@ -103,17 +233,33 @@ function showModelChart(node) {
   }
   const coordinates = append(panel, "div", undefined, "draw-coordinates");
   const selectors = chart.axes.map(axis => drawSelector(coordinates, axis.name, axis.labels));
+  const status = append(panel, "p", unavailableCoordinate, "muted");
+  status.setAttribute("role", "status");
   const plot = append(panel, "div", undefined, "plot");
   function selectMarginal() {
-    const row = selectors.reduce((index, select) =>
-      index * select.options.length + select.selectedIndex, 0);
+    const row = selectedCoordinateRow(chart.axes, selectors);
+    status.hidden = row >= 0;
+    if (row < 0) {
+      hideCoordinatePlot(plot);
+      return;
+    }
+    plot.hidden = false;
     renderChart(plot, chart.curves[chart.indices[row]]);
   }
-  selectors.forEach(select => select.addEventListener("change", selectMarginal));
-  selectMarginal();
+  function syncCoordinates() {
+    syncCoordinateSelectors(chart.axes, selectors, selection);
+    selectMarginal();
+  }
+  selectors.forEach((select, index) => select.addEventListener("change", () => {
+    selection.set(chart.axes, index, select.selectedIndex);
+    selectMarginal();
+    syncDraws();
+  }));
+  syncCoordinates();
+  return syncCoordinates;
 }
 
-function showDraws(node, groups, groupEntry, highlightCoordinate) {
+function showDraws(node, groups, highlightCoordinate, selection, syncPrior) {
   const sources = Object.keys(groups);
   const titles = { posterior: "Posterior draws", prior: "Prior draws" };
   const panel = section(sources.length > 1 ? "Inference draws" : titles[sources[0]]);
@@ -132,61 +278,46 @@ function showDraws(node, groups, groupEntry, highlightCoordinate) {
   const status = append(panel, "p", undefined, "muted");
   status.setAttribute("role", "status");
   const plot = append(panel, "div", undefined, "plot");
-  const selectedLabels = new Map();
+  let syncCoordinates;
 
-  function selectSource(posteriorIndex = -1) {
+  function selectSource() {
     const data = groups[compare?.checked ? "posterior" : sources[source?.selectedIndex ?? 0]];
     if (source) source.parentElement.hidden = Boolean(compare?.checked);
     coordinates.replaceChildren();
-    const selectors = data.axes.map(axis => {
+    const selectors = data.axes.map((axis, dim) => {
       const select = drawSelector(coordinates, axis.name, axis.labels);
-      const [groupId, group] = groupEntry ?? [];
-      const linked = group && data.axes.length === 1;
-      const current = linked ? group.labels[groupSelection.get(groupId) ?? 0] : undefined;
-      const previous = posteriorIndex >= 0
-        ? posteriorIndex : axis.labels.indexOf(current ?? selectedLabels.get(axis.name));
-      if (previous !== -1) select.selectedIndex = previous;
-      function recordCoordinate(updateGroup) {
-        selectedLabels.set(axis.name, axis.labels[select.selectedIndex]);
-        if (linked && updateGroup) {
-          const index = group.labels.indexOf(axis.labels[select.selectedIndex]);
-          if (index >= 0) groupSelection.set(groupId, index);
-        }
-        const posteriorAxis = groups.posterior?.axes[0];
-        if (highlightCoordinate && posteriorAxis.name === axis.name) {
-          highlightCoordinate(data === groups.posterior
-            ? select.selectedIndex : posteriorAxis.labels.indexOf(axis.labels[select.selectedIndex]));
-        }
-      }
-      recordCoordinate(posteriorIndex >= 0 || !groupSelection.has(groupId));
       select.addEventListener("change", () => {
-        recordCoordinate(true);
+        selection.set(data.axes, dim, select.selectedIndex);
         selectCoordinate();
+        syncPrior?.();
       });
       return select;
     });
     function selectCoordinate() {
-      // The exporter stores one sample series per coordinate in row-major order.
-      const row = selectors.reduce(
-        (index, select, dim) => index * data.axes[dim].labels.length + select.selectedIndex, 0,
-      );
+      if (highlightCoordinate) {
+        highlightCoordinate(coordinateIndex(
+          groups.posterior.axes[0], data.axes[0], selectors[0].selectedIndex, true,
+        ));
+      }
+      const row = selectedCoordinateRow(data.axes, selectors);
+      if (row < 0) {
+        status.textContent = unavailableCoordinate;
+        hideCoordinatePlot(plot);
+        return;
+      }
       const values = data.values[row].filter(Number.isFinite);
       if (compare?.checked) {
-        const selected = selectors.map((select, dim) => data.axes[dim].labels[select.selectedIndex]);
+        const selected = selectors.map(select => select.selectedIndex);
         const prior = matchingPrior(node.chart, data.axes, selected);
         const saved = groups.prior;
-        const priorRow = saved?.axes.length === data.axes.length
-          ? saved.axes.reduce((offset, axis, dim) => {
-            const index = axis.name === data.axes[dim].name ? axis.labels.indexOf(selected[dim]) : -1;
-            return offset < 0 || index < 0 ? -1 : offset * axis.labels.length + index;
-          }, 0) : -1;
+        const priorRow = saved ? matchingCoordinateRow(saved.axes, data.axes, selected, true) : -1;
         const priorValues = saved?.values[priorRow]?.filter(Number.isFinite);
         const discrete = prior ? prior.kind === "mass" : /^(?:u?int|bool)/.test(node.dtype);
         const available = Boolean(values.length && (prior || priorValues?.length));
         plot.hidden = !available;
         status.textContent = available
           ? values.length + " of " + data.total + " posterior draws shown"
-          : "Prior and posterior values are needed at this coordinate.";
+          : "Matched prior and posterior values are needed at this coordinate. You can inspect each source separately.";
         if (available) {
           Plotly.react(plot, comparisonTraces(prior, priorValues, values, discrete), {
             barmode: "overlay",
@@ -211,16 +342,25 @@ function showDraws(node, groups, groupEntry, highlightCoordinate) {
       }
     }
 
-    selectCoordinate();
+    syncCoordinates = () => {
+      syncCoordinateSelectors(data.axes, selectors, selection);
+      selectCoordinate();
+    };
+    syncCoordinates();
   }
 
   source?.addEventListener("change", () => selectSource());
   compare?.addEventListener("change", () => selectSource());
   selectSource();
-  return index => {
-    if (source) source.selectedIndex = sources.indexOf("posterior");
-    if (compare) compare.checked = false;
-    selectSource(index);
+  return {
+    syncCoordinates: () => syncCoordinates(),
+    selectPosteriorCoordinate(index) {
+      if (source) source.selectedIndex = sources.indexOf("posterior");
+      if (compare) compare.checked = false;
+      selection.set(groups.posterior.axes, 0, index);
+      selectSource();
+      syncPrior?.();
+    },
   };
 }
 
@@ -314,20 +454,36 @@ function showFormula(node) {
   ), node.name + " = " + node.formula);
 }
 
-function showNode(node, trigger) {
+function showNode(node, trigger, switching = false) {
+  openNode = node;
   opener = trigger;
+  const scroll = switching ? inspector.scrollTop : 0;
   clearCharts();
-  inspector.classList.remove("relationship-expanded");
+  if (!switching) inspector.classList.remove("relationship-expanded");
   details.replaceChildren();
+  nodeView.hidden = !node.has_posterior;
+  setPressed(nodeView, nodeViews.get(node.id) ?? "follow");
+  if (!nodeControls.has(node.id)) {
+    nodeControls.set(node.id, { coordinates: new Map(), relationships: new Map(), paths: {} });
+  }
+  const controls = nodeControls.get(node.id);
+  const before = viewFor(node) === "before";
   document.getElementById("inspector-title").textContent = node.name;
   const role = document.getElementById("inspector-role");
   role.textContent = labels[node.role];
   role.style.color = colors[node.role];
   const groups = model.relationships?.group_summaries ?? {};
-  const draws = model.draws?.[node.id];
+  const savedDraws = model.draws?.[node.id] ?? {};
+  const draws = Object.fromEntries(Object.entries(savedDraws).filter(
+    ([source, group]) => (!before || source === "prior") && usableDraws(group),
+  ));
   const forest = draws?.posterior?.forest;
-  let selectPosteriorCoordinate, highlightCoordinate;
-  const onForestSelect = index => selectPosteriorCoordinate(index);
+  const groupId = savedDraws.posterior?.forest?.group;
+  const groupEntry = groupId != null ? [groupId, groups[groupId]]
+    : Object.entries(groups).find(([, group]) => group?.coefficients.includes(node.id));
+  const selection = coordinateSelection(controls.coordinates, node.chart?.axes, savedDraws, groupEntry);
+  let drawControls, highlightCoordinate;
+  const onForestSelect = index => drawControls.selectPosteriorCoordinate(index);
   if (forest?.group != null) {
     if (!inspector.open) inspector.show();
     highlightCoordinate = showForest(node, draws.posterior, onForestSelect);
@@ -356,20 +512,20 @@ function showNode(node, trigger) {
     kind: "binned", ...node.summary.histogram, color: colors[node.role],
   });
   if (node.ordered_observations) showOrderedObservations(node);
-  if (node.distribution && !parents.length) showModelChart(node);
+  const syncPrior = node.distribution && !parents.length
+    ? showModelChart(node, selection, () => drawControls?.syncCoordinates()) : undefined;
   for (const entry of model.relationships?.targets[node.id] ?? []) {
-    showRelationship(node, entry, model.relationships);
+    if (!controls.relationships.has(entry)) controls.relationships.set(entry, {});
+    showRelationship(node, entry, model.relationships, before, controls.relationships.get(entry));
   }
-  if (draws) {
-    const groupEntry = forest?.group != null ? [forest.group, groups[forest.group]]
-      : Object.entries(groups).find(([, group]) => group?.coefficients.includes(node.id));
-    showPaths(node, draws);
+  if (Object.keys(draws).length) {
+    showPaths(node, draws, controls.paths);
     if (forest?.group === null) {
       highlightCoordinate = showForest(node, draws.posterior, onForestSelect);
     }
-    selectPosteriorCoordinate = showDraws(node, draws, groupEntry, highlightCoordinate);
+    drawControls = showDraws(node, draws, highlightCoordinate, selection, syncPrior);
   }
-  inspector.scrollTop = 0;
+  inspector.scrollTop = scroll;
 }
 
 function closeInspector() {
@@ -400,28 +556,40 @@ for (const role of Object.keys(labels)) {
   append(item, "span", labels[role]);
 }
 const variableList = document.getElementById("variables");
-const variableItems = model.nodes.map(node => {
+const variableItems = new Map();
+function updateVariableSummary(node) {
+  const { button, viewLabel } = variableItems.get(node.id);
+  const preview = activeCard(node);
+  const override = viewOverride(node);
+  viewLabel.hidden = !override;
+  viewLabel.textContent = override ?? "";
+  if (preview) {
+    button.setAttribute("aria-description",
+      [...preview.lines, preview.source, override].filter(Boolean).join(". "));
+  }
+}
+
+for (const node of model.nodes) {
   const item = append(variableList, "li");
   const button = append(item, "button", undefined, "variable");
   button.type = "button";
   swatch(button, node.role);
   append(button, "span", node.name);
-  const preview = node.card;
-  if (preview) {
-    button.setAttribute("aria-description", [...preview.lines, preview.source].filter(Boolean).join(". "));
-  }
+  const viewLabel = append(item, "span", undefined, "node-view-label");
+  viewLabel.setAttribute("aria-hidden", "true");
   button.addEventListener("click", () => {
     variablePanel.hidePopover();
     showNode(node, variableToggle);
     document.getElementById("close").focus();
   });
-  return { item, searchName: node.name.toLowerCase() };
-});
+  variableItems.set(node.id, { item, button, viewLabel, searchName: node.name.toLowerCase() });
+  updateVariableSummary(node);
+}
 
 variableFilter.addEventListener("input", () => {
   const query = variableFilter.value.trim().toLowerCase();
   let anyMatches = false;
-  for (const { item, searchName } of variableItems) {
+  for (const { item, searchName } of variableItems.values()) {
     item.hidden = !searchName.includes(query);
     if (!item.hidden) anyMatches = true;
   }
@@ -448,6 +616,7 @@ function buildGraph() {
         label: "data(label)", color: "data(color)", "border-color": "data(color)",
         "background-color": "#fff", "text-outline-width": 0,
       }},
+      { selector: "node.view-override", style: { "border-style": "dashed", "border-width": 2.5 } },
     ],
   });
   applyGraphRoutes(graph, routes);
@@ -478,10 +647,11 @@ function buildGraph() {
       renderedPosition: { x: graph.width() / 2, y: graph.height() / 2 },
     }));
   }
+  return graph;
 }
 
 if (count) {
-  buildGraph();
+  graph = buildGraph();
 } else {
   graphElement.hidden = true;
   document.getElementById("empty").hidden = false;

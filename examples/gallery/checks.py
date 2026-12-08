@@ -29,7 +29,9 @@ def draw_histogram(exported, samples, limit, dimension=None):
     retained = np.linspace(0, series.shape[1] - 1, min(series.shape[1], limit), dtype=int)
     assert exported["total"] == series.shape[1]
     expected_axes = (
-        [{"name": dimension, "labels": list(samples[dimension].values)}] if dimension else []
+        [{"position": 0, "name": dimension, "labels": list(samples[dimension].values)}]
+        if dimension
+        else []
     )
     assert exported["axes"] == expected_axes
     np.testing.assert_array_equal(exported["values"], series[:, retained])

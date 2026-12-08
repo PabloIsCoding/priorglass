@@ -2,12 +2,16 @@
 
 import json
 import re
+from datetime import date, datetime, timedelta
 from itertools import pairwise
+from uuid import UUID
 
 import arviz as az
 import numpy as np
+import pandas as pd
 import pymc as pm
 import pytest
+import xarray as xr
 from playwright.sync_api import expect, sync_playwright
 from quickjs import Context
 
@@ -30,6 +34,802 @@ def assert_graph_fits(graph):
         return box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
       });
     }""")
+
+
+def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path):
+    dates = ["2026-01-01", "2026-01-02", "2026-01-03"]
+    with pm.Model(coords={"feature": ["length", "width"], "date": dates}) as model:
+        x = pm.Data("x", [-1.0, 0.0, 1.0])
+        a = pm.Normal("a")
+        b = pm.Normal("b")
+        pm.Normal("coef", dims="feature")
+        pm.Normal("path", dims="date")
+        pm.Normal("y", a + b * x, observed=[-1.0, 0.0, 1.0])
+        pm.Deterministic("root", pm.math.sqrt((a - 100) * (x + 2)))
+    idata = az.from_dict(
+        prior={
+            "a": [[0.0, 1.0]],
+            "b": [[1.0, 1.0]],
+            "coef": [[[10.0, 20.0], [11.0, 21.0]]],
+            "path": [[[1.0, 2.0, 3.0]]],
+        },
+        posterior={
+            "a": [[10.0, 20.0]],
+            "b": [[2.0, 2.0]],
+            "coef": [[[np.nan, 4.0], [np.nan, 6.0]]],
+            "path": [[[11.0, 12.0, 13.0]]],
+        },
+        posterior_predictive={"y": [[[100.0, 200.0, 300.0], [110.0, 210.0, 310.0]]]},
+        prior_predictive={"y": [[[-0.75, 0.0, 0.75]]]},
+        constant_data={"x": [-1.0, 0.0, 1.0]},
+        coords={"feature": ["length", "width"], "date": dates},
+        dims={"coef": ["feature"], "path": ["date"]},
+    )
+    idata.prior = idata.prior.isel(feature=[1, 0])
+    report = export_html(model, tmp_path / "fit.html", idata=idata, include_predictive=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+        errors = []
+        requests = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("request", lambda request: requests.append(request.url))
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        before = toggle.get_by_role("button", name="Before fitting")
+        after = toggle.get_by_role("button", name="After fitting")
+        expect(after).to_have_attribute("aria-pressed", "true")
+        graph = page.locator("#graph")
+        graph.evaluate("""el => {
+          const cy = el._cyreg.cy;
+          cy.nodes()[0].shift({x: 19, y: 7}).emit("drag");
+          cy.zoom(1.2);
+          cy.panBy({x: 12, y: 20});
+        }""")
+        geometry = """el => {
+          const cy = el._cyreg.cy;
+          return [cy.zoom(), cy.pan(), cy.nodes().map(node => node.position()),
+            cy.edges().map(edge => edge.segmentPoints())];
+        }"""
+        initial = graph.evaluate(geometry)
+        fitted_card = """() => {
+          const node = model.nodes.find(node => node.name === "coef");
+          const card = activeCard(node);
+          const plot = graphPreview(model, node, card, 134);
+          return [card.lines.at(-1), card.source, plot.ticks];
+        }"""
+        assert page.evaluate(fitted_card) == ["feature=width", "Posterior draws", ["4", "6"]]
+        inspector = open_variable(page, "coef")
+        feature = inspector.get_by_role("combobox", name="feature")
+        feature.select_option(label="width")
+        before.click()
+        expect(inspector.get_by_role("heading", name="coef")).to_be_visible()
+        assert page.evaluate(fitted_card)[1] == "Shared prior · density"
+        expect(feature.locator("option:checked")).to_have_text("width")
+        assert inspector.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x") == [20, 21]
+        after.focus()
+        page.keyboard.press("Space")
+        expect(after).to_be_focused()
+        expect(feature.locator("option:checked")).to_have_text("width")
+        assert page.evaluate(fitted_card) == ["feature=width", "Posterior draws", ["4", "6"]]
+        assert graph.evaluate(geometry) == initial
+
+        for name in ("a", "b"):
+            inspector = open_variable(page, name)
+            inspector.get_by_role("button", name="Before fitting").click()
+            expect(inspector.get_by_role("heading", name="Prior draws")).to_be_visible()
+        expect(page.locator("#view-exceptions")).to_have_text("2 overrides")
+        inspector = open_variable(page, "a")
+        inspector.get_by_role("button", name="Follow graph").click()
+        expect(page.locator("#view-exceptions")).to_have_text("1 override")
+        page.get_by_role("button", name="Variables").click()
+        nav = page.get_by_role("navigation", name="Model variables")
+        nav.get_by_role("searchbox").fill("")
+        expect(nav.get_by_role("button", name="coef", exact=True)).to_have_attribute(
+            "aria-description", re.compile(r"feature=width.*Posterior draws")
+        )
+        expect(nav.get_by_role("button", name="b", exact=True)).to_have_attribute(
+            "aria-description", re.compile(r"Model prior.*Before fitting")
+        )
+        expect(nav.get_by_role("button", name="a", exact=True)).to_have_attribute(
+            "aria-description", re.compile("Posterior draws")
+        )
+        page.keyboard.press("Escape")
+        after.click()
+        expect(page.locator("#view-exceptions")).to_be_hidden()
+
+        inspector = open_variable(page, "y")
+        inspector.get_by_text("Open relationship plot").click()
+        plot = inspector.locator(".relationship-plot")
+        expect(plot.locator(".scatterlayer")).to_be_visible()
+        prediction = inspector.get_by_role("combobox", name="Predictive outcomes")
+        prediction.select_option(label="Prior predictive")
+        assert plot.evaluate("el => el.data.at(-1).y") == [-0.75, 0, 0.75]
+        inspector.get_by_role("button", name="Close").click()
+        inspector = open_variable(page, "y")
+        expect(prediction.locator("option:checked")).to_have_text("Prior predictive")
+        assert plot.evaluate("el => el.data.at(-1).y") == [-0.75, 0, 0.75]
+        prediction.select_option(label="Posterior predictive")
+        inspector.get_by_role("combobox", name="Outcome scale").select_option(
+            label="Shared across layers"
+        )
+        assert plot.evaluate("el => el.layout.yaxis.range[1]") > 300
+        before.click()
+        expect(prediction.locator("option:checked")).to_have_text("Hidden")
+        expect(plot.locator(".scatterlayer")).to_be_visible()
+        assert plot.evaluate("el => el.data.map(trace => trace.name)") == [
+            "Prior functions",
+            "Prior functions",
+        ]
+        assert plot.evaluate("el => el.layout.yaxis.range") == [-1, 2]
+        assert plot.evaluate("el => el.data[0].y.at(-1)") == 1
+        after.click()
+        expect(prediction.locator("option:checked")).to_have_text("Posterior predictive")
+        assert plot.evaluate("el => el.data.at(-1).y") == [105, 205, 305]
+        before.click()
+        inspector = open_variable(page, "a")
+        inspector.get_by_role("button", name="After fitting").click()
+        expect(page.locator("#view-exceptions")).to_have_text("1 override")
+        inspector = open_variable(page, "y")
+        expect(inspector.get_by_role("status").filter(has_text="functions")).to_contain_text(
+            "Prior functions"
+        )
+        before.click()
+        expect(page.locator("#view-exceptions")).to_be_hidden()
+        inspector = open_variable(page, "path")
+        inspector.get_by_text("Open time paths").click()
+        paths = inspector.locator(".time-path-plot")
+        expect(paths.locator(".scatterlayer")).to_be_visible()
+        assert paths.evaluate("el => el.data[0].y") == [1, 2, 3]
+        after.click()
+        expect(paths.locator(".scatterlayer")).to_be_visible()
+        assert paths.evaluate("el => el.data[0].y") == [11, 12, 13]
+        inspector = open_variable(page, "root")
+        expect(
+            inspector.get_by_text(
+                "Posterior draws produced no finite relationship values over the displayed range."
+            )
+        ).to_be_visible()
+        expect(inspector.get_by_text("This plot needs matched draws", exact=False)).to_have_count(0)
+        assert errors == []
+        assert requests == [report.as_uri()]
+
+
+def test_offline_leaving_an_expanded_posterior_only_relationship(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", [0.0, 1.0])
+        slope = pm.Normal("slope")
+        pm.Deterministic("line", x * slope)
+    draws = az.from_dict(posterior={"slope": [[1.0, 2.0]]})
+    report = export_html(model, tmp_path / "line.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "line")
+        normal_width = inspector.bounding_box()["width"]
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        inspector.get_by_role("button", name="Expand plot").click()
+        expanded_width = inspector.bounding_box()["width"]
+        assert expanded_width > normal_width
+
+        graph_view = page.get_by_role("group", name="Model view")
+        graph_view.get_by_role("button", name="Before fitting").click()
+        plot = inspector.locator(".relationship-plot")
+        expect(plot).to_be_hidden()
+        assert inspector.bounding_box()["width"] == normal_width
+
+        graph_view.get_by_role("button", name="After fitting").click()
+        expect(plot).to_be_visible()
+        expect(inspector.get_by_role("button", name="Shrink plot")).to_be_visible()
+        assert inspector.bounding_box()["width"] == expanded_width
+
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        expect(plot).to_be_hidden()
+        assert inspector.bounding_box()["width"] == normal_width
+        browser.close()
+
+
+def test_offline_fitting_repaints_visible_cards(tmp_path):
+    with pm.Model() as model:
+        pm.Normal("a")
+        pm.Normal("b")
+    draws = az.from_dict(posterior={"a": [[10.0, 20.0]], "b": [[30.0, 40.0]]})
+    report = export_html(model, tmp_path / "cards.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, device_scale_factor=1)
+        page.goto(report.as_uri())
+        page.locator("#graph").evaluate("el => { const cy = el._cyreg.cy; cy.zoom(1.2).center(); }")
+        canvas = page.locator(".graph-previews")
+        expect(canvas).to_be_visible()
+
+        def painted_cards():
+            return canvas.evaluate("""async canvas => {
+              await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+              const cy = canvas.parentElement._cyreg.cy;
+              return Object.fromEntries(cy.nodes().map(node => {
+                const {x, y} = node.renderedPosition();
+                const crop = document.createElement("canvas");
+                crop.width = Math.ceil(node.data("width") * cy.zoom());
+                crop.height = Math.ceil(node.data("height") * cy.zoom());
+                const left = Math.floor(x - crop.width / 2), top = Math.floor(y - crop.height / 2);
+                const pixels = () => {
+                  crop.getContext("2d").drawImage(canvas, -left, -top);
+                  return crop.toDataURL();
+                };
+                const full = pixels();
+                crop.height -= Math.ceil(16 * cy.zoom()); // Omit the row for the override label.
+                return [node.data("label"), {body: pixels(), full}];
+              }));
+            }""")
+
+        fitted = painted_cards()
+        graph_view = page.get_by_role("group", name="Model view")
+        before = graph_view.get_by_role("button", name="Before fitting")
+        before.click()
+        prior = painted_cards()
+        for name in ("a", "b"):
+            assert prior[name]["body"] != fitted[name]["body"]
+        inspector = open_variable(page, "a")
+        inspector.get_by_role("button", name="After fitting").click()
+        mixed = painted_cards()
+        assert mixed["a"]["body"] == fitted["a"]["body"]
+        assert mixed["a"]["full"] != fitted["a"]["full"]
+        assert mixed["b"] == prior["b"]
+        before.click()
+        assert painted_cards() == prior
+        graph_view.get_by_role("button", name="After fitting").click()
+        assert painted_cards() == fitted
+        browser.close()
+
+
+def test_offline_fitting_matches_axis_positions_and_explains_empty_groups(tmp_path):
+    with pm.Model(coords={"site": ["same", "same"], "group": ["A", "B"]}) as model:
+        pm.Normal("coef", [0.0, 100.0], 1, shape=2)
+        pm.Flat("repeated", dims="site")
+        group = pm.Data("idx", [0, 0, 1, 1])
+        x = pm.Data("x", [1.0, 2.0, 1.0, 2.0])
+        a = pm.Normal("a", dims="group")
+        pm.Deterministic("root", pm.math.sqrt(a[group] * x))
+    idata = az.from_dict(
+        posterior={
+            "coef": [[[10.0, 110.0], [11.0, 111.0]]],
+            "repeated": [[[10.0, 110.0], [11.0, 111.0]]],
+            "a": [[[1.0, -1.0], [2.0, -2.0]]],
+        },
+        prior={"repeated": [[[-10.0, -110.0], [-11.0, -111.0]]]},
+        dims={"repeated": ["site"], "a": ["group"]},
+        coords={"site": ["same", "same"], "group": ["A", "B"]},
+    )
+    # Reordering the posterior exchanges two model elements with identical labels.
+    idata.posterior = idata.posterior.isel(site=[1, 0])
+    report = export_html(model, tmp_path / "coordinate-fit.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        before = toggle.get_by_role("button", name="Before fitting")
+        after = toggle.get_by_role("button", name="After fitting")
+
+        before.click()
+        inspector = open_variable(page, "coef")
+        inspector.get_by_label("Axis 1", exact=True).select_option(label="1")
+        after.click()
+        expect(inspector.get_by_label("coef_dim_0", exact=True)).to_have_value("1")
+        hist = inspector.locator(".js-plotly-plot").last
+        assert hist.evaluate("el => el.data[0].x") == [110, 111]
+
+        inspector = open_variable(page, "repeated")
+        site = inspector.get_by_label("site", exact=True)
+        site.select_option(index=1)
+        after.click()
+        expect(site).to_have_value("1")
+        hist = inspector.locator(".js-plotly-plot").last
+        assert hist.evaluate("el => el.data[0].x") == [10, 11]
+        compare = inspector.get_by_role("checkbox", name="Compare prior and posterior")
+        status = inspector.get_by_role("status")
+        compare.check()
+        expect(status).to_contain_text("needed at this coordinate")
+        expect(inspector.locator(".plot")).to_be_hidden()
+        compare.uncheck()
+        before.click()
+        expect(status).to_contain_text("selected coordinate is unavailable")
+        site.select_option(index=1)
+        assert hist.evaluate("el => el.data[0].x") == [-110, -111]
+        after.click()
+
+        inspector = open_variable(page, "root")
+        inspector.get_by_text("Open relationship plot").click()
+        choice = inspector.get_by_label("idx", exact=True)
+        chart = inspector.locator(".relationship-plot")
+        status = inspector.get_by_role("status")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data[0].y[0]") == 1
+        choice.select_option(label="B")
+        expect(chart).to_be_hidden()
+        expect(status).to_have_text("Posterior functions · No finite values for this selection.")
+        choice.select_option(label="A")
+        expect(status).to_have_text("Posterior functions · 2 of 2 draws retained")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data[0].y[0]") == 1
+        browser.close()
+
+
+@pytest.mark.parametrize("operation", ["switch", "compare"])
+def test_offline_transposed_draw_axes_keep_the_same_matrix_cell(tmp_path, operation):
+    with pm.Model() as model:
+        pm.Normal("matrix", mu=[[1.0, 2.0], [3.0, 4.0]], sigma=0.25)
+    values = np.array([[[[1, 2], [3, 4]], [[11, 12], [13, 14]]]])
+    prior = xr.Dataset(
+        {"matrix": (("chain", "draw", "origin", "destination"), values)},
+        coords={"origin": [0, 1], "destination": [0, 1]},
+    )
+    posterior = (prior + 100).transpose("chain", "draw", "destination", "origin")
+    report = export_html(
+        model, tmp_path / "matrix.html", idata=az.InferenceData(prior=prior, posterior=posterior)
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        if operation == "switch":
+            toggle.get_by_role("button", name="Before fitting").click()
+        inspector = open_variable(page, "matrix")
+        origin = inspector.get_by_label("origin", exact=True)
+        destination = inspector.get_by_label("destination", exact=True)
+        origin.select_option(label="1")
+        destination.select_option(label="0")
+        chart = inspector.locator(".js-plotly-plot").last
+        if operation == "switch":
+            assert chart.evaluate("el => el.data[0].x") == [3, 13]
+            toggle.get_by_role("button", name="After fitting").click()
+            assert chart.evaluate("el => el.data[0].x") == [103, 113]
+            expect(origin.locator("option:checked")).to_have_text("1")
+            expect(destination.locator("option:checked")).to_have_text("0")
+        else:
+            # Saved dimension names identify this cell across sources. Neither
+            # dimension identifies a model axis for a coordinate-specific prior.
+            inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
+            assert chart.evaluate("el => el.data.map(trace => [trace.name, trace.x])") == [
+                ["Prior draws", [3, 13]],
+                ["Posterior draws", [103, 113]],
+            ]
+        browser.close()
+
+
+def test_offline_switch_preserves_shared_axis_when_other_axis_is_renamed(tmp_path):
+    with pm.Model() as model:
+        pm.Flat("m", shape=(2, 2))
+    values = np.array([[[[1.0, 2.0], [3.0, 4.0]]]])
+    prior = xr.Dataset(
+        {"m": (("chain", "draw", "origin", "destination"), values)},
+        coords={"origin": ["A", "B"], "destination": [0, 1]},
+    )
+    posterior = (prior + 100).rename({"destination": "m_dim_1"})
+    report = export_html(
+        model, tmp_path / "matrix.html", idata=az.InferenceData(prior=prior, posterior=posterior)
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        toggle.get_by_role("button", name="Before fitting").click()
+        inspector = open_variable(page, "m")
+        origin = inspector.get_by_label("origin", exact=True)
+        origin.select_option(label="B")
+        toggle.get_by_role("button", name="After fitting").click()
+        # Both datasets still identify this axis by its saved name and labels.
+        assert origin.locator("option:checked").text_content() == "B"
+        browser.close()
+
+
+def test_offline_comparison_matches_only_identifiable_saved_rows(tmp_path):
+    with pm.Model(coords={"feature": ["length", "width"], "site": [1, 0]}) as model:
+        weights = pm.Flat("weights", shape=2)
+        design = pm.Data("design", np.eye(2), dims=(None, "feature"))
+        pm.Deterministic("line", design @ weights)
+        pm.Flat("unlabelled", dims="site")
+    prior = xr.Dataset(
+        {
+            "weights": (("chain", "draw", "component"), [[[1.0, 2.0]]]),
+            "unlabelled": (("chain", "draw", "site"), [[[3.0, 4.0]]]),
+        },
+        coords={"component": ["length", "width"]},
+    )
+    posterior = (prior + 100).assign_coords(component=["length", "other"]).isel(site=[1, 0])
+    report = export_html(
+        model,
+        tmp_path / "saved-labels.html",
+        idata=az.InferenceData(prior=prior, posterior=posterior),
+    )
+    with sync_playwright() as playwright:
+        page = playwright.chromium.launch().new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "weights")
+        inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
+        component = inspector.get_by_label("component", exact=True)
+        chart = inspector.locator(".plot").last
+        component.select_option(label="length")
+        assert chart.evaluate("el => el.data.map(trace => trace.x)") == [[1], [101]]
+        component.select_option(label="other")
+        expect(chart).to_be_hidden()
+
+        # xarray displays offsets 0 and 1 for both unlabelled sources, even after reordering.
+        inspector = open_variable(page, "unlabelled")
+        chart = inspector.locator(".plot").last
+        assert chart.evaluate("el => el.data[0].x") == [104]
+        inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
+        expect(chart).to_be_hidden()
+
+
+def test_offline_model_prior_matches_arviz_matrix_cell_after_transpose(tmp_path):
+    means = np.array([[1.0, 2.0], [3.0, 4.0]])
+    with pm.Model() as model:
+        pm.Normal("matrix", mu=means, sigma=0.25)
+    samples = np.stack([means, means + 10])[None, ...]
+    idata = az.from_dict(prior={"matrix": samples}, posterior={"matrix": samples + 100})
+    for dataset in (idata.prior, idata.posterior):
+        dataset["matrix"] = dataset.matrix.transpose(
+            "chain", "draw", "matrix_dim_1", "matrix_dim_0"
+        )
+    report = export_html(model, tmp_path / "matrix-prior.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "matrix")
+        inspector.get_by_label("matrix_dim_0", exact=True).select_option(label="1")
+        inspector.get_by_label("matrix_dim_1", exact=True).select_option(label="0")
+        inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
+        chart = inspector.locator(".js-plotly-plot").last
+        prior, posterior = chart.evaluate("el => el.data.map(({name, x, y}) => ({name, x, y}))")
+        assert [prior["name"], posterior["name"]] == ["Model prior", "Posterior draws"]
+        assert posterior["x"] == [103, 113]
+        assert prior["x"][np.argmax(prior["y"])] == pytest.approx(means[1, 0])
+        browser.close()
+
+
+@pytest.mark.parametrize(
+    ("model_dim", "model_labels"),
+    [
+        pytest.param(None, None, id="generated"),
+        pytest.param("weight_dim_0", [2, 1], id="declared"),
+        pytest.param("component", None, id="named-with-generated-coordinates"),
+    ],
+)
+def test_offline_one_based_draws_follow_the_selected_model_element(
+    tmp_path, model_dim, model_labels
+):
+    axis = model_dim or "weight_dim_0"
+    coords = {axis: model_labels} if model_labels is not None else {}
+    with pm.Model(coords=coords) as model:
+        if model_dim is not None and model_labels is None:
+            model.add_coord(model_dim, length=2)
+        pm.Normal("weight", mu=[0.0, 50.0], sigma=1.0, dims=model_dim)
+    samples = np.array([[[110.0, 160.0], [111.0, 161.0]]])
+    idata = az.from_dict(
+        posterior={"weight": samples}, dims={"weight": [model_dim]}, coords=coords, index_origin=1
+    )
+    idata.posterior = idata.posterior.isel({axis: [1, 0]})
+    report = export_html(model, tmp_path / "one-based.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        toggle.get_by_role("button", name="Before fitting").click()
+        inspector = open_variable(page, "weight")
+        inspector.get_by_label(model_dim or "Axis 1", exact=True).select_option(index=1)
+        toggle.get_by_role("button", name="After fitting").click()
+        panel = inspector.locator("section").filter(
+            has=page.get_by_role("heading", name="Posterior draws", exact=True)
+        )
+        panel.get_by_role("checkbox", name="Compare prior and posterior").check()
+        chart = panel.locator(".plot")
+        expect(chart).to_be_visible()
+        prior, posterior = chart.evaluate("el => el.data.map(({name, x, y}) => ({name, x, y}))")
+        assert prior["name"] == "Model prior"
+        assert prior["x"][np.argmax(prior["y"])] == pytest.approx(50)
+        assert posterior["x"] == samples[0, :, 1].tolist()
+        expect(panel.get_by_label(axis, exact=True).locator("option:checked")).to_have_text(
+            "1" if model_labels is not None else "2"
+        )
+        browser.close()
+
+
+def test_offline_transposed_rectangular_posterior_without_prior(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", [-1.0, 1.0])
+        matrix = pm.Flat("matrix", shape=(2, 3))
+        pm.Deterministic("line", matrix[1][0] * x)
+    samples = np.arange(12.0).reshape(1, 2, 2, 3)
+    idata = az.from_dict(posterior={"matrix": samples}, dims={"matrix": ["origin", "destination"]})
+    idata.posterior = idata.posterior.transpose("chain", "draw", "destination", "origin")
+    report = export_html(model, tmp_path / "posterior-only.html", idata=idata)
+    expected = samples[0, :, 1, 0].tolist()
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        expect(toggle.get_by_role("button", name="After fitting")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        inspector = open_variable(page, "matrix")
+        inspector.get_by_label("origin", exact=True).select_option(label="1")
+        inspector.get_by_label("destination", exact=True).select_option(label="0")
+        assert inspector.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x") == expected
+        line = open_variable(page, "line")
+        line.get_by_text("Open relationship plot").click()
+        chart = line.locator(".relationship-plot")
+        expect(chart.locator(".scatterlayer")).to_be_visible()
+        assert chart.evaluate("el => el.data.map(trace => trace.y.at(-1))") == expected
+        browser.close()
+
+
+def test_offline_fitting_matches_dated_coordinates_across_formats(tmp_path):
+    dates = [datetime(2026, 1, day) for day in (1, 2, 3)]
+    with pm.Model(coords={"date": dates}) as model:
+        pm.Normal("rate", [0.0, 100.0, 200.0], 1, dims="date")
+    idata = az.from_dict(
+        posterior={"rate": [[[10.0, 110.0, 210.0], [11.0, 111.0, 211.0]]]},
+        dims={"rate": ["date"]},
+        coords={"date": np.asarray(dates, dtype="datetime64[us]")},
+    )
+    idata.posterior = idata.posterior.isel(date=[2, 0, 1])
+    report = export_html(model, tmp_path / "dated-fit.html", idata=idata)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        before = toggle.get_by_role("button", name="Before fitting")
+        after = toggle.get_by_role("button", name="After fitting")
+        before.click()
+        inspector = open_variable(page, "rate")
+        selectors = inspector.get_by_label("date", exact=True)
+        selectors.select_option(label="2026-01-02 00:00:00")
+        after.click()
+        expect(selectors.last.locator("option:checked")).to_have_text(
+            re.compile(r"^2026-01-02(?:[T ]|$)")
+        )
+        histogram = inspector.locator(".js-plotly-plot").last
+        assert histogram.evaluate("el => el.data[0].x") == [110, 111]
+        inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
+        traces = histogram.evaluate("""el => el.data.map(trace => ({
+          name: trace.name, x: trace.x, y: trace.y,
+        }))""")
+        assert [trace["name"] for trace in traces] == ["Model prior", "Posterior draws"]
+        prior = traces[0]
+        assert prior["x"][np.argmax(prior["y"])] == pytest.approx(100.0)
+        assert traces[1]["x"] == [110, 111]
+        before.click()
+        expect(selectors.locator("option:checked")).to_have_text("2026-01-02 00:00:00")
+        browser.close()
+
+
+# The clock moves back in Madrid, so both instants have the same local hour.
+_DST_UTC = pd.date_range("2026-10-25T00:00:00Z", periods=2, freq="h")
+_DST_MADRID = _DST_UTC.tz_convert("Europe/Madrid")
+_NANOSECONDS = pd.to_datetime(["2026-01-02T00:00:00.000000001", "2026-01-02T00:00:00.000000002"])
+_INTERVALS = pd.IntervalIndex.from_breaks([0, 5, 20])
+_SITE_IDS = [UUID(int=1), UUID(int=2)]
+
+
+@pytest.mark.parametrize(
+    ("instants", "longer_gap"),
+    [
+        pytest.param(_DST_MADRID, pd.Timedelta(hours=2), id="dst-fold"),
+        pytest.param(_NANOSECONDS, pd.Timedelta(nanoseconds=2), id="nanoseconds"),
+    ],
+)
+def test_offline_time_paths_keep_distinct_instants_in_order(tmp_path, instants, longer_gap):
+    instants = instants.insert(2, instants[1] + longer_gap)
+    with pm.Model(coords={"time": instants}) as model:
+        pm.Normal("rate", dims="time")
+    prior = xr.Dataset(
+        {"rate": (("chain", "draw", "time"), [[[1.0, 2.0, 3.0]]])}, coords={"time": instants}
+    )
+    report = export_html(
+        model, tmp_path / "paths.html", idata=az.InferenceData(prior=prior, posterior=prior + 10)
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, timezone_id="America/New_York")
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        toggle.get_by_role("button", name="Before fitting").click()
+        inspector = open_variable(page, "rate")
+        paths = inspector.get_by_text("Open time paths", exact=True)
+        expect(paths).to_be_visible()
+        paths.click()
+        chart = inspector.locator(".time-path-plot")
+
+        def assert_path(expected):
+            chart.locator(".scatterlayer").wait_for(state="attached")
+            assert chart.evaluate("el => el.data[0].y") == expected
+            positions = chart.evaluate("el => el.calcdata[0].map(point => point.x)")
+            first, second, third = positions
+            assert first < second
+            assert third - second == pytest.approx(2 * (second - first), rel=1e-12, abs=0)
+            if instants.tz is not None:
+                milliseconds = [instant.value // 1_000_000 for instant in instants]
+                assert positions == milliseconds
+
+        assert_path([1, 2, 3])
+        toggle.get_by_role("button", name="After fitting").click()
+        assert_path([11, 12, 13])
+        browser.close()
+
+
+@pytest.mark.parametrize(
+    ("model_coords", "draw_coords"),
+    [
+        pytest.param([1, "1"], np.array([1, "1"], dtype=object), id="mixed-int-string"),
+        pytest.param([1, 2], [1.0, 2.0], id="int-float"),
+        pytest.param(
+            [timedelta(days=1), timedelta(days=2)],
+            np.array([24, 48], dtype="timedelta64[h]"),
+            id="duration",
+        ),
+        pytest.param(_DST_MADRID, _DST_UTC, id="timezone-index"),
+        pytest.param(_DST_MADRID, np.asarray(_DST_UTC, dtype=object), id="timezone-object"),
+        pytest.param(_NANOSECONDS, _NANOSECONDS.to_numpy(), id="nanoseconds"),
+        pytest.param(_INTERVALS, _INTERVALS, id="interval-index"),
+        pytest.param(_SITE_IDS, _SITE_IDS, id="uuid"),
+    ],
+)
+def test_offline_coordinate_identity_in_fitting_views(tmp_path, model_coords, draw_coords):
+    with pm.Model(coords={"site": model_coords}) as model:
+        pm.Normal("rate", [0.0, 100.0], 1, dims="site")
+    posterior = xr.Dataset(
+        {"rate": (("chain", "draw", "site"), [[[10.0, 110.0], [11.0, 111.0]]])},
+        coords={"site": draw_coords},
+    ).isel(site=[1, 0])
+    report = export_html(
+        model, tmp_path / "coordinate.html", idata=az.InferenceData(posterior=posterior)
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        inspector = open_variable(page, "rate")
+        posterior_panel = inspector.locator("section").filter(
+            has=page.get_by_role("heading", name="Posterior draws", exact=True)
+        )
+        chart = posterior_panel.locator(".plot")
+        for index, (mean, draws) in enumerate([(0, [10, 11]), (100, [110, 111])]):
+            toggle.get_by_role("button", name="Before fitting").click()
+            inspector.get_by_label("site", exact=True).select_option(index=index)
+            toggle.get_by_role("button", name="After fitting").click()
+            expect(chart).to_be_visible()
+            assert chart.evaluate("el => el.data[0].x") == draws
+            inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
+            traces = chart.evaluate("el => el.data.map(({name, x, y}) => ({name, x, y}))")
+            assert [trace["name"] for trace in traces] == ["Model prior", "Posterior draws"]
+            prior, fitted = traces
+            assert prior["x"][np.argmax(prior["y"])] == pytest.approx(mean)
+            assert fitted["x"] == draws
+        browser.close()
+
+
+@pytest.mark.parametrize("model_date_type", [date, datetime], ids=["date", "midnight-datetime"])
+def test_offline_predictive_only_matches_dated_rows(tmp_path, model_date_type):
+    days = [model_date_type(2026, 1, day) for day in (1, 2, 3)]
+    with pm.Model(coords={"day": days}) as model:
+        x = pm.Data("x", [-1.0, 0.0, 1.0], dims="day")
+        slope = pm.Normal("slope")
+        pm.Normal("y", slope * x, 1, observed=[1.0, 2.0, 3.0], dims="day")
+    idata = az.from_dict(
+        posterior_predictive={"y": [[[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]]]},
+        constant_data={"x": [-1.0, 0.0, 1.0]},
+        coords={"day": np.asarray(days, dtype="datetime64[us]")},
+        dims={"x": ["day"], "y": ["day"]},
+    )
+    report = export_html(model, tmp_path / "predictive.html", idata=idata, include_predictive=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        expect(toggle.get_by_role("button", name="After fitting")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        inspector = open_variable(page, "y")
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        inspector.get_by_label("Predictive outcomes").select_option(label="Posterior predictive")
+        plot = inspector.locator(".relationship-plot")
+        assert plot.evaluate("el => [el.data[0].x, el.data[0].y]") == [[-1, 0, 1], [1.5, 2.5, 3.5]]
+        browser.close()
+
+
+@pytest.mark.parametrize(
+    ("model_labels", "saved_labels"),
+    [
+        pytest.param([1, 2], ["1", "2"], id="different-types"),
+        pytest.param(None, [3, 1], id="incomplete-ordinals"),
+        pytest.param(["A", "A"], ["A", "A"], id="ambiguous-model-label"),
+    ],
+)
+def test_offline_fitting_explains_unmatched_coordinate(tmp_path, model_labels, saved_labels):
+    with pm.Model() as model:
+        model.add_coord("site", values=model_labels, length=2)
+        pm.Normal("rate", [0.0, 100.0], 1, dims="site")
+    idata = az.from_dict(
+        posterior={"rate": [[[10.0, 110.0], [11.0, 111.0]]]},
+        coords={"site": saved_labels},
+        dims={"rate": ["site"]},
+    )
+    report = export_html(model, tmp_path / "unmatched.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        toggle.get_by_role("button", name="Before fitting").click()
+        inspector = open_variable(page, "rate")
+        inspector.get_by_label("site", exact=True).select_option(index=1)
+        toggle.get_by_role("button", name="After fitting").click()
+        posterior = inspector.locator("section").filter(
+            has=page.get_by_role("heading", name="Posterior draws", exact=True)
+        )
+        expect(posterior.get_by_role("status")).to_contain_text(
+            "selected coordinate is unavailable"
+        )
+        expect(posterior.locator(".plot")).to_be_hidden()
+        posterior.get_by_label("site", exact=True).select_option(index=1)
+        assert posterior.locator(".plot").evaluate("el => el.data[0].x") == [110, 111]
+        posterior.get_by_role("checkbox", name="Compare prior and posterior").check()
+        expect(posterior.get_by_role("status")).to_contain_text("needed at this coordinate")
+        expect(posterior.locator(".plot")).to_be_hidden()
+        browser.close()
+
+
+def test_resetting_another_node_override_preserves_open_comparison(tmp_path):
+    with pm.Model() as model:
+        pm.Normal("intercept")
+        pm.Normal("slope")
+    idata = az.from_dict(posterior={"intercept": [[2.0, 3.0]], "slope": [[4.0, 5.0]]})
+    report = export_html(model, tmp_path / "reset-override.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        intercept = open_variable(page, "intercept")
+        intercept.get_by_role("button", name="Before fitting").click()
+        expect(page.locator("#view-exceptions")).to_have_text("1 override")
+
+        slope = open_variable(page, "slope")
+        comparison = slope.get_by_role("checkbox", name="Compare prior and posterior")
+        comparison.check()
+        plot = (
+            slope.locator("section")
+            .filter(has=page.get_by_role("heading", name="Posterior draws", exact=True))
+            .locator(".plot")
+        )
+        trace_names = "el => el.data.map(trace => trace.name)"
+        assert plot.evaluate(trace_names) == ["Model prior", "Posterior draws"]
+
+        local_after = slope.get_by_role("button", name="After fitting")
+        local_after.click()
+        expect(local_after).to_have_attribute("aria-pressed", "true")
+        expect(comparison).to_be_checked()
+
+        model_view = page.get_by_role("group", name="Model view")
+        model_view.get_by_role("button", name="After fitting").click()
+        expect(page.locator("#view-exceptions")).to_be_hidden()
+        expect(slope.get_by_role("button", name="Follow graph")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        expect(comparison).to_be_checked()
+        assert plot.evaluate(trace_names) == ["Model prior", "Posterior draws"]
+        browser.close()
 
 
 def test_offline_preview_labels_keep_dimensions_and_distinguish_close_ticks(tmp_path):
@@ -252,7 +1052,7 @@ def test_offline_layout_recovers_from_unusable_candidates(tmp_path, chain_length
 def test_offline_review_views(tmp_path):
     with pm.Model(coords={"county": ["north", "south"], "feature": ["length", "width"]}) as model:
         county = pm.Data("county_idx", [0, 0, 1])
-        alpha = pm.Normal("alpha", dims="county")
+        alpha = pm.Normal("alpha", [0.0, 50.0], dims="county")
         pm.Normal("coefficient", dims="feature")
         pm.Normal("y", mu=alpha[county], observed=[1.0, 2.0, 3.0])
         x = pm.Data("x", [0.0, 1.0, 2.0])
@@ -283,8 +1083,25 @@ def test_offline_review_views(tmp_path):
         inspector.get_by_role("button", name="south", exact=True).click()
         page.keyboard.press("Escape")
         inspector = open_variable(page, "alpha")
-        expect(inspector.get_by_role("combobox", name="county")).to_have_value("1")
-        expect(inspector.locator(".forest-plot .point")).to_have_count(2)
+        coordinates = inspector.get_by_role("combobox", name="county", exact=True)
+        expect(coordinates.locator("option:checked")).to_have_text(["south", "south"])
+        forest = inspector.locator(".forest-plot")
+        expect(forest.locator(".point")).to_have_count(2)
+        assert page.evaluate("""() => {
+          const node = model.nodes.find(node => node.name === "alpha");
+          return [node.card.lines.at(-1), activeCard(node).lines.at(-1), activeCard(node).kind];
+        }""") == ["county=north (1 of 2)", "county × 2", "forest"]
+        view = page.get_by_role("group", name="Model view")
+        view.get_by_role("button", name="Before fitting").click()
+        expect(coordinates.locator("option:checked")).to_have_text("south")
+        coordinates.select_option(label="north")
+        view.get_by_role("button", name="After fitting").click()
+        expect(coordinates.locator("option:checked")).to_have_text(["north", "north"])
+        draws_plot = inspector.locator(".js-plotly-plot").last
+        assert draws_plot.evaluate("el => el.data[0].x") == [1, 1.5]
+        coordinates.last.select_option(label="south")
+        expect(coordinates.locator("option:checked")).to_have_text(["south", "south"])
+        assert draws_plot.evaluate("el => el.data[0].x") == [2, 2.5]
         page.keyboard.press("Escape")
 
         inspector = open_variable(page, "coefficient")
@@ -517,8 +1334,9 @@ def test_offline_math_layout_and_fallback(tmp_path):
         expect(inspector.locator("math")).to_have_text(f"μ=alpha+{long_name}×β")
         expect(
             inspector.get_by_text(
-                "This plot needs sampled values for alpha and beta. "
-                "Export the report again with samples from the prior or from a fitted model."
+                "This plot needs matched draws for alpha and beta. "
+                "Supply prior or posterior draws whose dimensions and coordinates "
+                "identify the model inputs."
             )
         ).to_be_visible()
         viewport = inspector.get_by_role("region", name="Equation")
@@ -751,4 +1569,14 @@ def test_offline_predictive_only_surface_preserves_outcome_axis(tmp_path):
         assert inspector.locator(".relationship-plot").evaluate(
             "el => Array.from(el._fullData[0].y)"
         ) == [3.5]
+        global_view = fallback.get_by_role("group", name="Model view")
+        expect(global_view.get_by_role("button", name="After fitting")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        global_view.get_by_role("button", name="Before fitting").click()
+        expect(inspector.locator(".relationship-plot")).to_have_count(0)
+        global_view.get_by_role("button", name="After fitting").click()
+        expect(
+            inspector.get_by_role("combobox", name="width").locator("option:checked")
+        ).to_have_text("0.3")
         browser.close()

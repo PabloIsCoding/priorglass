@@ -214,7 +214,7 @@ def _walk_distribution(var, shape, refs, names):
     return {"family": "RandomWalk", "parameters": parameters}
 
 
-def _distribution(var, refs, names, root, shape, dims, coords, constants):
+def _distribution(var, refs, names, root, shape, dims, coords, constants, describe_axis):
     node = var.owner
     if node is None:
         return None, None
@@ -224,7 +224,9 @@ def _distribution(var, refs, names, root, shape, dims, coords, constants):
         return {"family": family, "parameters": None}, None
     params = _equation_parameters(op, raw_params, refs, shape)
     chart = (
-        model_chart(var, [without_padding(arg, refs) for arg in raw_params], dims, coords)
+        model_chart(
+            var, [without_padding(arg, refs) for arg in raw_params], dims, coords, describe_axis
+        )
         if root
         else None
     )
@@ -289,7 +291,7 @@ def _data_details(var, include_summary):
     return values.shape, _numeric_summary(values)
 
 
-def describe_model(model, max_values, constants=None):
+def describe_model(model, max_values, constants, describe_axis):
     max_values = operator.index(max_values)
     if max_values < 0:
         raise ValueError("max_values must be nonnegative")
@@ -358,7 +360,15 @@ def describe_model(model, max_values, constants=None):
                 distribution = _walk_distribution(var, shape, refs, names_by_id)
             else:
                 distribution, chart = _distribution(
-                    var, refs, names_by_id, not parents, shape, dims, model.coords, constants
+                    var,
+                    refs,
+                    names_by_id,
+                    not parents,
+                    shape,
+                    dims,
+                    model.coords,
+                    constants,
+                    describe_axis,
                 )
         nodes.append(
             {

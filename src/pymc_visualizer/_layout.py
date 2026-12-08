@@ -39,7 +39,14 @@ def describe_layout(description):
     context = Context()
     context.eval(_layout_script())
     graph = {
-        "nodes": [{"id": n["id"], "name": n["name"], "card": n.get("card")} for n in nodes],
+        "nodes": [
+            {
+                key: n[key]
+                for key in ("id", "name", "card", "fitted_card", "has_posterior")
+                if key in n
+            }
+            for n in nodes
+        ],
         "edges": edges,
     }
     return json.loads(context.get("selectGraphLayout")(json.dumps(graph)))

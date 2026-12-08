@@ -3,6 +3,7 @@
 import ast
 import itertools
 import json
+from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 
@@ -10,7 +11,15 @@ import numpy as np
 from pytensor.compile.sharedvalue import SharedVariable
 from pytensor.graph import ancestors
 
-from ._draws import draw_axes, select_draws
+from ._coordinates import (
+    axis_coordinates,
+    coordinate_identity,
+    coordinate_positions,
+    coordinates_match,
+    describe_coordinates,
+    model_positions,
+)
+from ._draws import axis_positions, draw_axis_positions, generated_dim, model_order, select_draws
 from ._expressions import array_constant, without_padding
 from ._model import data_array
 
@@ -212,9 +221,12 @@ def _group_labels(graph, coefficient_ids, coords):
         shape = node["shape"]
         if not shape or len(shape) != 1 or shape[0] is None:
             raise _Unavailable("Group coefficients must share a known coordinate axis.")
-        label_sets.append(_coordinates(node, 0, shape[0], coords))
-    labels = label_sets[0]
-    if any(other != labels for other in label_sets[1:]):
+        label_sets.append((_dimension(node, 0), _coordinates(node, 0, shape[0], coords)))
+    dim, labels = label_sets[0]
+    if any(
+        (other_dim != dim or len(other) != len(labels)) and not coordinates_match(other, labels)
+        for other_dim, other in label_sets[1:]
+    ):
         raise _Unavailable("Group coefficients must share a known coordinate axis.")
     return labels
 
@@ -229,39 +241,29 @@ def _check_group_bounds(indices, labels):
         raise _Unavailable("Group indices fall outside the coefficient coordinates.")
 
 
-def _source_samples(dataset, node, coords, limit, feature_dim=None, *, match=None):
+def _source_samples(dataset, node, alignment, limit, *, match=None):
     if dataset is None or node["name"] not in dataset.data_vars:
         return None
     array = dataset[node["name"]]
-    axes = draw_axes(array, node)
-    if axes is None:
+    axes = alignment.axes(dataset, node)
+    if axes is None or any(
+        axis.position is None or axis.model_rows is None for axis in axes.values()
+    ):
         return None
-    for index, axis in enumerate(axes):
-        dimension = _dimension(node, index)
-        if dimension is None and feature_dim is not None:
-            # Unnamed coefficients are positional unless the inference data
-            # supplies feature labels. They must match the design matrix.
-            if axis == feature_dim or array.get_index(axis).tolist() != list(
-                range(array.sizes[axis])
-            ):
-                dimension = feature_dim
-        labels = coords.get(dimension)
-        if labels is None:
-            continue
-        source = array.get_index(axis)
-        if not source.is_unique or len(labels) != len(source):
-            return None
-        positions = source.get_indexer(list(labels))
-        if (positions < 0).any() or len(set(positions)) != len(positions):
-            return None
-        array = array.isel({axis: positions})
+    for dim, axis in axes.items():
+        if axis.model_rows != list(range(array.sizes[dim])):
+            array = array.isel({dim: axis.model_rows})
     if any(not array.get_index(dim).is_unique for dim in ("chain", "draw")):
         return None
     if match is not None:
         # Match predictive draw labels before applying the same thinning to both arrays.
         for dim in ("chain", "draw"):
-            positions = array.get_index(dim).get_indexer(match.get_index(dim))
-            if (positions < 0).any():
+            labels = axis_coordinates(array, dim, allow_positions=False)
+            needed = axis_coordinates(match, dim, allow_positions=False)
+            if labels is None or needed is None:
+                return None
+            positions = coordinate_positions(labels, needed)
+            if positions is None:
                 return None
             array = array.isel({dim: positions})
     return select_draws(array, axes, limit)
@@ -297,16 +299,16 @@ def _axis_values(column, domain, discrete, count, label):
 
 
 class _Grid:
-    def __init__(self, calculation, model, graph, settings, allow_data, coords, fixed_arrays):
+    def __init__(self, calculation, model, graph, settings, allow_data, alignment, fixed_arrays):
         self.calculation = calculation
         self.graph = graph
-        self.coords = coords
+        self.coords = model.coords
+        self.alignment = alignment
         self.fixed_arrays = fixed_arrays
         self.data = {}
         self.fixed = {}
         self.fixed_labels = {}
         self.matrix_columns = {}
-        self.coefficient_dims = {}
         self.row_inputs = {}
         self.group_id = None
         self.group_values = [(None, None)]
@@ -391,45 +393,54 @@ class _Grid:
                     coefficient_dim = _dimension(coefficient, 0)
                     if dim is not None and coefficient_dim is not None and dim != coefficient_dim:
                         raise _Unavailable(f"Coefficient coordinates do not match {name}.")
-                    if dim is not None and coefficient["role"] == "Free":
-                        previous = self.coefficient_dims.setdefault(coefficient["id"], dim)
-                        if dim != previous:
-                            raise _Unavailable("A coefficient has conflicting feature axes.")
                 self.matrix_columns[node_id] = _coordinates(node, 1, width, self.coords)
             elif array.ndim != 1:
                 raise _Unavailable(f"Cannot identify one predictor per row of {name}.")
 
     def _configure_axes(self, fixed, allow_data):
         candidates = {}
-        used_fixed = set()
+        feature_columns = defaultdict(list)
         names = {
             entry["name"]: node_id
             for node_id, entry in self.graph.items()
             if node_id in self.calculation.refs
         }
         for name, node_id in names.items():
-            if node_id in self.fixed:
-                if name in fixed:
-                    used_fixed.add(name)
-                continue
-            if node_id in self.calculation.group_indices:
+            if node_id in self.fixed or node_id in self.calculation.group_indices:
                 continue
             if node_id in self.matrix_columns:
-                for column, coordinate in enumerate(self.matrix_columns[node_id]):
-                    key = (name, coordinate)
-                    if key in fixed:
-                        value = _number(fixed[key])
-                        if value.ndim:
-                            raise ValueError(f"fixed feature {coordinate} must be a scalar")
-                        self.fixed[node_id, column] = value[()]
-                        self.fixed_labels[f"{name}[{coordinate}]"] = value.item()
-                        used_fixed.add(key)
-                    else:
-                        candidates[key] = (node_id, column, str(coordinate))
+                coordinates = self.matrix_columns[node_id]
+                labels = list(map(str, coordinates))
+                if len(set(labels)) != len(labels):
+                    labels = [f"Column {i} · {label}" for i, label in enumerate(labels, 1)]
+                for column, coordinate in enumerate(coordinates):
+                    identity = coordinate_identity(coordinate)
+                    if identity is not None:
+                        feature_columns[name, identity].append(column)
+                    candidates[name, column] = (node_id, column, labels[column])
             elif node_id in self.data:
                 candidates[name] = (node_id, None, self.graph[node_id].get("axis_label", name))
-        if set(fixed) - used_fixed:
-            raise ValueError("fixed input is outside this relationship or feature coordinates")
+
+        def feature_key(name, coordinate):
+            columns = feature_columns.get((name, coordinate_identity(coordinate)), ())
+            if len(columns) > 1:
+                raise ValueError(f"Feature {(name, coordinate)!r} matches multiple design columns")
+            return (name, columns[0]) if columns else None
+
+        # Public overrides identify features by coordinate. Grid inputs always identify
+        # columns by position, including when several columns share one coordinate.
+        for key, setting in fixed.items():
+            if isinstance(key, str) and names.get(key) in self.fixed:
+                continue
+            candidate = feature_key(*key) if isinstance(key, tuple) and len(key) == 2 else None
+            if candidate not in candidates:
+                raise ValueError("fixed input is outside this relationship or feature coordinates")
+            node_id, column, label = candidates.pop(candidate)
+            value = _number(setting)
+            if value.ndim:
+                raise ValueError(f"fixed feature {key[1]} must be a scalar")
+            self.fixed[node_id, column] = value[()]
+            self.fixed_labels[f"{key[0]}[{label}]"] = value.item()
 
         if self.axis_specs is None:
             domains = {key: None for key in candidates}
@@ -443,19 +454,20 @@ class _Grid:
                 ):
                     raise ValueError("each axis requires variable and accepts feature and range")
                 name = spec["variable"]
-                key = (name, spec["feature"]) if "feature" in spec else name
+                key = name
+                if "feature" in spec:
+                    feature = (name, spec["feature"])
+                    key = feature_key(*feature)
+                    if key not in candidates:
+                        raise ValueError(f"{feature!r} is unavailable as a predictor axis")
+                elif name not in candidates:
+                    node_id = names.get(name)
+                    if node_id not in self.unresolved or self.graph[node_id]["shape"] != []:
+                        raise ValueError(f"{name} is unavailable as a predictor axis")
+                    candidates[name] = (node_id, None, name)
+                    self.unresolved.remove(node_id)
                 if key in domains:
                     raise ValueError("relationship axes must be distinct")
-                if key not in candidates:
-                    node_id = names.get(name)
-                    if (
-                        key != name
-                        or node_id not in self.unresolved
-                        or self.graph[node_id]["shape"] != []
-                    ):
-                        raise ValueError(f"{key} is unavailable as a predictor axis")
-                    candidates[key] = (node_id, None, name)
-                    self.unresolved.remove(node_id)
                 domains[key] = spec.get("range")
             if set(candidates) - domains.keys():
                 raise ValueError("supply fixed values for every remaining data predictor")
@@ -463,6 +475,11 @@ class _Grid:
             raise _Unavailable("Choose a predictor axis for this calculation.")
         if len(domains) > 2:
             raise _Unavailable("Choose one or two predictor axes and fix the remaining inputs.")
+        if len({candidates[key][2] for key in domains}) < len(domains):
+            for key in domains:
+                node_id, column, label = candidates[key]
+                name = self.graph[node_id]["name"]
+                candidates[key] = (node_id, column, f"{name} · {label}")
         count = 81 if len(domains) == 1 else 25
         for key, domain in domains.items():
             node_id, column, label = candidates[key]
@@ -489,18 +506,19 @@ class _Grid:
             array = self.data[node_id]
             _check_group_indices(array)
             labels = _group_labels(self.graph, coefficient_ids, self.coords)
+            display_labels = describe_coordinates(labels)["labels"]
             if node_id in self.fixed:
                 value = self.fixed[node_id]
                 if value != int(value) or not 0 <= int(value) < len(labels):
                     raise ValueError("fixed group index is outside the coefficient axis")
                 self.fixed[node_id] = int(value)
-                self.fixed_labels[self.graph[node_id]["name"]] = str(labels[int(value)])
+                self.fixed_labels[self.graph[node_id]["name"]] = display_labels[int(value)]
                 continue
             _check_group_bounds(array, labels)
             if self.group_id is not None:
                 raise _Unavailable("Fix additional group inputs to leave one group selector.")
             self.group_id = node_id
-            self.group_values = [(pos, str(label)) for pos, label in enumerate(labels)]
+            self.group_values = list(enumerate(display_labels))
 
     def evaluate(self, sample, group):
         bindings = {key: value for key, value in self.fixed.items() if isinstance(key, str)}
@@ -535,12 +553,13 @@ class _Grid:
     def sources(self, idata, limit):
         sources = {}
         missing = set()
+        nonfinite_sources = []
         if not self.unresolved:
             sources["model"] = {
                 "total": 1,
                 "values": [[self.evaluate({}, group) for group, _ in self.group_values]],
             }
-            return sources, missing
+            return sources, missing, nonfinite_sources
         for source in ("posterior", "prior"):
             dataset = getattr(idata, source, None)
             if not limit or dataset is None:
@@ -549,9 +568,7 @@ class _Grid:
             total = 0
             for node_id in self.unresolved:
                 node = self.graph[node_id]
-                selection = _source_samples(
-                    dataset, node, self.coords, limit, self.coefficient_dims.get(node_id)
-                )
+                selection = _source_samples(dataset, node, self.alignment, limit)
                 if selection is None:
                     missing.add(node["name"])
                     continue
@@ -565,35 +582,39 @@ class _Grid:
                 ]
                 for sample in zip(*samples.values(), strict=True)
             ]
-            sources[source] = {"total": total, "values": values}
-        if not sources and not missing:
+            groups = (curve for sample in values for curve in sample)
+            rows = groups if len(self.axes) == 1 else (row for curve in groups for row in curve)
+            if any(value is not None for row in rows for value in row):
+                sources[source] = {"total": total, "values": values}
+            else:
+                nonfinite_sources.append(source)
+        if not sources and not missing and not nonfinite_sources:
             missing.update(self.graph[key]["name"] for key in self.unresolved)
-        return sources, missing
+        return sources, missing, nonfinite_sources
 
 
-def _row_matches(dataset, node, values, coords):
+def _row_matches(dataset, node, values, alignment):
     if node["name"] not in dataset.data_vars:
         return False
     array = dataset[node["name"]]
-    scalar_dim = f"{node['name']}_dim_0"
+    scalar_dim = generated_dim(node, 0)
     if values.ndim == 0 and array.dims == (scalar_dim,):
         # ArviZ's dict converter can store a scalar on a generated length-one axis.
-        if array.get_index(scalar_dim).tolist() == [0]:
+        labels = axis_coordinates(array, scalar_dim)
+        if model_positions(labels) == [0]:
             array = array.isel({scalar_dim: 0}, drop=True)
-    if array.ndim != values.ndim:
+    # Check predictor values in model order. Sampled outcomes will be attached
+    # to these rows, so an ambiguous row/feature mapping cannot verify them.
+    dims = model_order(axis_positions(array, node, shape=values.shape))
+    if dims is None:
         return False
-    declared = {_dimension(node, index) for index in range(array.ndim)} - {None}
-    if not declared.issubset(array.dims):
-        return False
-    unnamed = iter(dim for dim in array.dims if dim not in declared)
-    dims = [_dimension(node, index) or next(unnamed) for index in range(array.ndim)]
     array = array.transpose(*dims)
     if not np.array_equal(array.values, values, equal_nan=True):
         return False
-    return all(
-        array.get_index(dim).tolist() == list(_coordinates(node, index, length, coords))
-        for index, (dim, length) in enumerate(zip(dims, values.shape, strict=True))
-    )
+    for index, (dim, length) in enumerate(zip(dims, values.shape, strict=True)):
+        if alignment.axis(array, node, dim, index).model_rows != list(range(length)):
+            return False
+    return True
 
 
 def _predictive_data_matches(grid, model, node, inputs):
@@ -608,7 +629,7 @@ def _predictive_data_matches(grid, model, node, inputs):
         if var in data_nodes:
             data_node = data_nodes[var]
             values = data_array(var)
-            if values is None or not _row_matches(inputs, data_node, values, grid.coords):
+            if values is None or not _row_matches(inputs, data_node, values, grid.alignment):
                 return False
             if (
                 values.ndim == 0
@@ -630,7 +651,11 @@ def _fixed_draws_match(grid, draw_group, predictive_group, outcome, limit):
         # Use the saved predictive value when the prediction resampled this input.
         source = predictive_group if node["name"] in predictive_group.data_vars else draw_group
         samples = _source_samples(
-            source, node, grid.coords, limit, grid.coefficient_dims.get(key), match=outcome
+            source,
+            node,
+            grid.alignment,
+            limit,
+            match=None if source is predictive_group else outcome,
         )
         if samples is None:
             return False
@@ -676,7 +701,7 @@ def _predictive_layers(grid, model, node, family, idata, limit):
         if dataset is None or node["name"] not in dataset.data_vars:
             continue
         outcome = dataset[node["name"]]
-        axes = draw_axes(outcome, node)
+        axes = model_order(draw_axis_positions(outcome, node))
         if (
             axes is None
             or len(axes) != 1
@@ -686,10 +711,9 @@ def _predictive_layers(grid, model, node, family, idata, limit):
         row_dim = _dimension(node, 0)
         if row_dim is not None and grid.row_dim is not None and row_dim != grid.row_dim:
             continue
-        row_labels = grid.coords.get(row_dim or grid.row_dim)
-        if row_labels is None:
-            row_labels = range(grid.rows)
-        if outcome.get_index(axes[0]).tolist() != list(row_labels):
+        related_dims = (grid.row_dim,) if grid.row_dim is not None else ()
+        axis = grid.alignment.axis(outcome, node, axes[0], 0, related_dims=related_dims)
+        if axis.model_rows != list(range(grid.rows)):
             continue
         if not _fixed_draws_match(grid, getattr(idata, source, None), dataset, outcome, limit):
             continue
@@ -858,7 +882,7 @@ def _observed_points(grid, model, node, family):
     ]
 
 
-def _describe_groups(model, graph, expressions, include_counts):
+def _describe_groups(model, graph, expressions, include_counts, describe_axis):
     lookups = {}
     pending = list(expressions)
     while pending:
@@ -877,7 +901,7 @@ def _describe_groups(model, graph, expressions, include_counts):
             _check_group_bounds(indices, labels)
         except _Unavailable:
             continue
-        summary = {"coefficients": sorted(coefficients), "labels": list(map(str, labels))}
+        summary = {"coefficients": sorted(coefficients), **describe_axis(labels)}
         if include_counts:
             summary["counts"] = np.bincount(indices.astype(np.intp), minlength=len(labels)).tolist()
         summaries[group_id] = summary
@@ -885,7 +909,17 @@ def _describe_groups(model, graph, expressions, include_counts):
 
 
 def describe_relationships(
-    model, nodes, idata, max_draws, max_values, overrides, predictive, observed_points, constants
+    model,
+    nodes,
+    idata,
+    max_draws,
+    max_values,
+    overrides,
+    predictive,
+    observed_points,
+    constants,
+    describe_axis,
+    alignment,
 ):
     graph = {node["id"]: node for node in nodes}
     plots, targets, cache = {}, {}, {}
@@ -897,10 +931,12 @@ def describe_relationships(
     ]
     # Keep an established group if another parameter uses its index with incompatible labels.
     group_summaries = _describe_groups(
-        model, graph, (tree for _, _, tree, _ in plot_expressions), max_values > 0
+        model, graph, (tree for _, _, tree, _ in plot_expressions), max_values > 0, describe_axis
     )
     group_summaries.update(
-        _describe_groups(model, graph, (tree for _, _, tree, _ in expressions), max_values > 0)
+        _describe_groups(
+            model, graph, (tree for _, _, tree, _ in expressions), max_values > 0, describe_axis
+        )
     )
     if overrides is not None and not isinstance(overrides, Mapping):
         raise TypeError("relationships must map targets to their axis and fixed-input overrides")
@@ -952,11 +988,11 @@ def describe_relationships(
             else:
                 calculation = _Calculation(tree, graph)
                 grid = _Grid(
-                    calculation, model, graph, settings, max_values > 0, model.coords, fixed_arrays
+                    calculation, model, graph, settings, max_values > 0, alignment, fixed_arrays
                 )
                 _validate_target(grid, node)
                 limit = min(max_draws, 8 if len(grid.axes) == 2 else 40)
-                sources, missing = grid.sources(idata, limit)
+                sources, missing, nonfinite_sources = grid.sources(idata, limit)
                 plot = {
                     "axes": [axis.payload() for axis in grid.axes],
                     "fixed": grid.fixed_labels,
@@ -968,18 +1004,20 @@ def describe_relationships(
                     else None,
                     "sources": sources,
                 }
+                if nonfinite_sources:
+                    plot["nonfinite_sources"] = nonfinite_sources
                 if not sources and not max_draws:
                     plot["note"] = (
                         "This report was exported without samples. To see the plot, "
                         "export again with samples and set max_draws above 0."
                     )
-                elif not sources:
+                elif not sources and not nonfinite_sources:
                     names = sorted(missing)
                     parameters = " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
                     plot["note"] = (
-                        f"This plot needs sampled values for {parameters}. "
-                        "Export the report again with samples from the prior "
-                        "or from a fitted model."
+                        f"This plot needs matched draws for {parameters}. "
+                        "Supply prior or posterior draws whose dimensions and coordinates "
+                        "identify the model inputs."
                     )
                 plot_id = f"relationship-{len(plots)}"
                 plots[plot_id] = plot

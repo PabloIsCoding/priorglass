@@ -1,4 +1,4 @@
-"""Choose one graph preview per model variable from the exported descriptions."""
+"""Choose graph previews from the exported descriptions."""
 
 from itertools import zip_longest
 from math import prod
@@ -38,33 +38,44 @@ def _preview(*lines, kind=None, source=None):
     return {"lines": [line for line in lines if line], "kind": kind, "source": source}
 
 
-def _free_preview(node, parents, group, draws, dims):
+def _free_preview(node, parents, group, dims):
     distribution = _distribution(node)
     if group:
         dim = next((name for name in node["dims"] if name), None)
         name = f"{dim} ×" if dim else "Groups ×"
         dims = f"{name} {len(group['labels'])}"
-    chart = node["chart"]
-    if chart:
-        source = "Model prior"
-        if "axes" in chart:
-            axes = chart["axes"]
-            selection = ", ".join(f"{axis['name']}={axis['labels'][0]}" for axis in axes)
-            unit = chart["curves"][chart["indices"][0]]["kind"]
-            count = prod(len(axis["labels"]) for axis in axes)
-            return _preview(
-                distribution,
-                dims,
-                f"{selection} (1 of {count})",
-                kind="prior",
-                source=f"Model prior · {unit}",
-            )
-        if node["shape"]:
-            source = "Shared prior"
-        unit = chart["kind"]
-        return _preview(distribution, dims, kind="prior", source=f"{source} · {unit}")
+    if node["chart"]:
+        return _preview(distribution, dims)
     details = " · ".join(filter(None, (dims, "conditional" if parents else None)))
-    forest = draws.get("posterior", {}).get("forest")
+    return _preview(distribution, details)
+
+
+def _coordinate_label(axes, row):
+    labels = []
+    for axis in reversed(axes):
+        row, index = divmod(row, len(axis["labels"]))
+        labels.append(f"{axis['name']}={axis['labels'][index]}")
+    return ", ".join(reversed(labels))
+
+
+def _prior_preview(node, preview):
+    chart = node["chart"]
+    lines = preview["lines"]
+    if "axes" in chart:
+        axes = chart["axes"]
+        count = prod(len(axis["labels"]) for axis in axes)
+        lines = [*lines, f"{_coordinate_label(axes, 0)} (1 of {count})"]
+        unit = chart["curves"][chart["indices"][0]]["kind"]
+        source = "Model prior"
+    else:
+        unit = chart["kind"]
+        source = "Shared prior" if node["shape"] else "Model prior"
+    return _preview(*lines, kind="prior", source=f"{source} · {unit}")
+
+
+def _draw_preview(node, group, draws, preview, source):
+    draw = draws.get(source, {})
+    forest = draw.get("forest")
     if (
         group
         and forest
@@ -72,16 +83,21 @@ def _free_preview(node, parents, group, draws, dims):
         and len(forest["rows"]) == len(group["labels"]) <= _GROUP_ROWS
     ):
         probability = forest["probability"]
-        return _preview(
-            distribution, details, kind="forest", source=f"Posterior · {probability:.0%} HDI"
+        return {**preview, "kind": "forest", "source": f"Posterior · {probability:.0%} HDI"}
+    if not draw or (source == "prior" and node["shape"]):
+        return None
+    for row, values in enumerate(draw["values"]):
+        if not any(value is not None for value in values):
+            continue
+        kind = "posterior" if source == "posterior" else "priorDraws"
+        card = _preview(
+            *preview["lines"],
+            _coordinate_label(draw["axes"], row),
+            kind=kind,
+            source=f"{source.title()} draws",
         )
-    if node["shape"] == [] and not group:
-        for source in ("posterior", "prior"):
-            draw = draws.get(source)
-            if draw and any(value is not None for value in draw["values"][0]):
-                kind = "posterior" if source == "posterior" else "priorDraws"
-                return _preview(distribution, details, kind=kind, source=f"{source.title()} draws")
-    return _preview(distribution, details)
+        return {**card, "draw_row": row}
+    return None
 
 
 def describe_previews(description):
@@ -97,11 +113,12 @@ def describe_previews(description):
         node_id = node["id"]
         role = node["role"]
         dims = _dimensions(node)
+        sources = draws.get(node_id, {})
+        group = None
         if role == "Free":
-            sources = draws.get(node_id, {})
             forest = sources.get("posterior", {}).get("forest", {})
             group = groups.get(forest.get("group"), coefficients.get(node_id))
-            preview = _free_preview(node, node_id in children, group, sources, dims)
+            preview = _free_preview(node, node_id in children, group, dims)
         elif node_id in groups:
             group = groups[node_id]
             count = len(group["labels"])
@@ -124,4 +141,12 @@ def describe_previews(description):
             preview = _preview(
                 node["formula"] or label, dims or (label if role == "Potential" else None)
             )
-        node["card"] = preview
+        card = preview
+        if role == "Free" and node["chart"]:
+            card = _prior_preview(node, preview)
+        elif not preview["kind"]:
+            card = _draw_preview(node, group, sources, preview, "prior") or preview
+        node["card"] = card
+        fitted = _draw_preview(node, group, sources, preview, "posterior")
+        if fitted:
+            node["fitted_card"] = fitted

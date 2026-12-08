@@ -1,8 +1,10 @@
 import json
 import re
+from datetime import date, datetime
 
 import arviz as az
 import numpy as np
+import pandas as pd
 import pymc as pm
 import pytest
 import xarray as xr
@@ -10,11 +12,15 @@ import xarray as xr
 from pymc_visualizer import export_html
 
 
+def report_payload(report):
+    payload = re.search(r'<script id="model-data" type="application/json">(.*?)</script>', report)
+    return json.loads(payload[1])
+
+
 def report_data(model, tmp_path, **options):
     path = export_html(model, tmp_path / "model.html", **options)
     report = path.read_text(encoding="utf-8")
-    payload = re.search(r'<script id="model-data" type="application/json">(.*?)</script>', report)
-    data = json.loads(payload[1])
+    data = report_payload(report)
     ids = {node["name"]: node["id"] for node in data["nodes"]}
     return report, data["relationships"], ids
 
@@ -77,9 +83,31 @@ def test_scalar_functions_use_joint_draws_recompute_dependencies_and_share_grids
     assert plot(omitted, ids, "fixed")["sources"]["model"]["values"][0][0] == fixed
     _, missing, ids = report_data(model, tmp_path, idata=az.InferenceData(prior=prior[["a"]]))
     assert plot(missing, ids, "mu")["note"] == (
-        "This plot needs sampled values for b. "
-        "Export the report again with samples from the prior or from a fitted model."
+        "This plot needs matched draws for b. Supply prior or posterior draws "
+        "whose dimensions and coordinates identify the model inputs."
     )
+
+
+@pytest.mark.parametrize("with_prior", [False, True])
+def test_nonfinite_relationship_curves_distinguish_invalid_draws_from_missing_draws(
+    tmp_path, with_prior
+):
+    with pm.Model() as model:
+        x = pm.Data("x", [1.0, 2.0, 3.0])
+        a = pm.Normal("a")
+        pm.Deterministic("z", pm.math.sqrt(a * x))
+    idata = az.from_dict(
+        posterior={"a": [[-2.0, -3.0]]}, prior={"a": [[4.0]]} if with_prior else None
+    )
+    _, relationships, ids = report_data(model, tmp_path, idata=idata)
+    result = plot(relationships, ids, "z")
+    assert result["nonfinite_sources"] == ["posterior"]
+    assert "note" not in result
+    assert "posterior" not in result["sources"]
+    if with_prior:
+        assert result["sources"]["prior"]["values"][0][0][0] == 2.0
+    else:
+        assert not result["sources"]
 
 
 def test_matrix_surfaces_align_feature_coordinates_and_share_override(tmp_path):
@@ -117,6 +145,237 @@ def test_matrix_surfaces_align_feature_coordinates_and_share_override(tmp_path):
     assert result is plot(relationships, ids, "y")
     assert result["fixed"] == {"alpha": 0.0, "x[length]": 3.0}
     assert [draw[0][-1] for draw in result["sources"]["posterior"]["values"]] == [7.0, 17.0]
+
+
+@pytest.mark.parametrize(
+    ("features", "saved_dim"),
+    [
+        pytest.param([1, 0], "feature", id="reversed-zero-based-labels"),
+        pytest.param([2, 1], "feature", id="reversed-one-based-labels"),
+        pytest.param(["width", "length"], "component", id="feature-labels-on-another-axis"),
+    ],
+)
+def test_equivalent_relationships_agree_on_feature_coordinates(tmp_path, features, saved_dim):
+    with pm.Model(coords={"feature": features}) as model:
+        x = pm.Data("x", [-1.0, 1.0])
+        design = pm.Data("design", [[-1.0, 0.0], [1.0, 0.0]], dims=(None, "feature"))
+        weights = pm.Normal("weights", shape=2)
+        pm.Deterministic("product", design @ weights)
+        pm.Deterministic("indexed", x * weights[0])
+
+    idata = az.from_dict(
+        posterior={"weights": [[[10.0, 90.0], [11.0, 91.0]]]},
+        coords={saved_dim: features},
+        dims={"weights": [saved_dim]},
+    )
+    idata.posterior = idata.posterior.isel({saved_dim: [1, 0]})
+    report, relationships, ids = report_data(model, tmp_path, idata=idata)
+    expected = idata.posterior.weights.sel({saved_dim: features[0]}).values.ravel()
+    draws = report_payload(report)["draws"][ids["weights"]]["posterior"]
+    assert draws["axes"][0]["labels"] == [str(label) for label in reversed(features)]
+    assert draws["axes"][0]["keys"] == ["number:1/1", "number:0/1"]
+    assert draws["values"][1] == expected.tolist()
+    # At x=1 the design row is [1, 0], so both expressions use the first coefficient.
+    for name in ("product", "indexed"):
+        source = plot(relationships, ids, name)["sources"]["posterior"]
+        np.testing.assert_array_equal([draw[0][-1] for draw in source["values"]], expected)
+
+
+@pytest.mark.parametrize(
+    ("saved_dim", "named_coefficient"),
+    [
+        pytest.param("feature", False, id="scaled-coefficient"),
+        pytest.param("feature", True, id="named-scaled-coefficient"),
+        pytest.param(None, False, id="generated-ordinals"),
+        pytest.param("component", False, id="renamed-dimension"),
+    ],
+)
+def test_numeric_feature_curve_agrees_with_sampled_deterministic(
+    tmp_path, saved_dim, named_coefficient
+):
+    coefficients = ["weights", "scaled"] if named_coefficient else ["weights"]
+    idata_kwargs = {"dims": {name: ["feature"] for name in coefficients}} if saved_dim else None
+    with pm.Model(coords={"feature": [1, 0]}) as model:
+        design = pm.Data("design", [[-1.0, 0.0], [1.0, 0.0]], dims=(None, "feature"))
+        weights = pm.Normal("weights", mu=[1.0, 9.0], sigma=0.1)
+        coefficient = 2 * weights
+        if named_coefficient:
+            coefficient = pm.Deterministic("scaled", coefficient)
+        pm.Deterministic("line", design @ coefficient)
+        idata = pm.sample_prior_predictive(draws=2, random_seed=42, idata_kwargs=idata_kwargs)
+    if saved_dim == "component":
+        idata.prior = idata.prior.rename({"feature": saved_dim})
+    dim = idata.prior.weights.dims[-1]
+    idata.prior = idata.prior.isel({dim: [1, 0]})
+
+    report, relationships, ids = report_data(model, tmp_path, idata=idata)
+    draws = report_payload(report)["draws"]
+    for name in coefficients:
+        saved = draws[ids[name]]["prior"]
+        np.testing.assert_allclose(saved["values"], idata.prior[name].values[0].T)
+        if saved_dim == "component":
+            assert saved["axes"][0]["saved_coordinates"]
+        else:
+            assert saved["axes"][0]["keys"] == ["number:1/1", "number:0/1"]
+    line = plot(relationships, ids, "line")
+    if saved_dim == "component":
+        assert "prior" not in line["sources"]
+        assert "matched draws for weights" in line["note"]
+    else:
+        curves = np.asarray(line["sources"]["prior"]["values"])[:, 0]
+        # Both endpoints of the grid coincide with the two sampled design rows.
+        np.testing.assert_allclose(curves[:, [0, -1]], idata.prior.line.values[0])
+
+
+def test_reordered_draws_do_not_collapse_design_columns_with_duplicate_labels(tmp_path):
+    with pm.Model(coords={"feature": ["same", "same"]}) as model:
+        design = pm.Data(
+            "design", [[1.0, 4.0], [2.0, 4.0], [1.0, 6.0], [2.0, 6.0]], dims=(None, "feature")
+        )
+        weights = pm.Normal("weights", mu=[10.0, 1.0], sigma=0.01, shape=2)
+        pm.Deterministic("line", design @ weights)
+        idata = pm.sample_prior_predictive(draws=2, random_seed=321)
+    idata.prior = idata.prior.isel(weights_dim_0=[1, 0])
+    report, relationships, ids = report_data(model, tmp_path, idata=idata)
+    saved = report_payload(report)["draws"][ids["weights"]]["prior"]
+    np.testing.assert_allclose(saved["values"], idata.prior.weights.values[0].T)
+
+    relationship = plot(relationships, ids, "line")
+    assert [axis["label"] for axis in relationship["axes"]] == [
+        "Column 1 · same",
+        "Column 2 · same",
+    ]
+    surfaces = np.asarray(relationship["sources"]["prior"]["values"])[:, 0]
+    corners = surfaces[:, [0, 0, -1, -1], [0, -1, 0, -1]]
+    np.testing.assert_allclose(corners, idata.prior.line.values[0])
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"axes": [{"variable": "design", "feature": "same"}]}, {"fixed": {("design", "same"): 1.0}}],
+    ids=["axis", "fixed"],
+)
+def test_design_feature_override_requires_a_unique_column(tmp_path, settings):
+    with pm.Model(coords={"feature": ["same", "same"]}) as model:
+        design = pm.Data("design", np.eye(2), dims=(None, "feature"))
+        weights = pm.Normal("weights", shape=2)
+        pm.Deterministic("line", design @ weights)
+    with pytest.raises(ValueError, match="matches multiple design columns"):
+        report_data(model, tmp_path, relationships={"line": settings})
+
+
+@pytest.mark.parametrize("explicit", [False, True], ids=["automatic", "explicit"])
+def test_model_surface_accepts_unitless_duration_feature_labels(tmp_path, explicit):
+    lags = np.array([1, 2], dtype="timedelta64")
+    with pm.Model(coords={"lag": lags}) as model:
+        design = pm.Data("design", [[1.0, 5.0], [2.0, 8.0]], dims=(None, "lag"))
+        pm.Deterministic("line", design @ np.array([3.0, 7.0]))
+
+    options = None
+    if explicit:
+        options = {"line": {"axes": [{"variable": "design", "feature": lag} for lag in lags]}}
+    _, relationships, ids = report_data(model, tmp_path, relationships=options)
+    entry = target(relationships, ids, "line")
+    assert "plot" in entry, entry.get("note")
+    relationship = relationships["plots"][entry["plot"]]
+    assert [axis["label"] for axis in relationship["axes"]] == list(map(str, lags))
+    surface = np.asarray(relationship["sources"]["model"]["values"][0][0])
+    np.testing.assert_allclose(surface[np.ix_([0, -1], [0, -1])], [[38, 41], [59, 62]])
+
+
+def test_design_slice_distinguishes_boolean_and_numeric_feature_labels(tmp_path):
+    with pm.Model(coords={"feature": [True, 1]}) as model:
+        design = pm.Data("design", [[1.0, 5.0], [2.0, 8.0]], dims=(None, "feature"))
+        pm.Deterministic("line", design @ np.array([3.0, 7.0]))
+
+    settings = {"axes": [{"variable": "design", "feature": True}], "fixed": {("design", 1): 6}}
+    _, relationships, ids = report_data(model, tmp_path, relationships={"line": settings})
+    relationship = plot(relationships, ids, "line")
+    assert relationship["axes"][0]["label"] == "True"
+    assert relationship["fixed"] == {"design[1]": 6}
+    curve = relationship["sources"]["model"]["values"][0][0]
+    np.testing.assert_allclose([curve[0], curve[-1]], [45, 48])
+
+
+def test_surface_labels_identify_matrices_with_the_same_feature_name(tmp_path):
+    with pm.Model(coords={"feature": ["temperature"]}) as model:
+        sensor_a = pm.Data("sensor_a", [[1.0], [2.0]], dims=(None, "feature"))
+        sensor_b = pm.Data("sensor_b", [[3.0], [4.0]], dims=(None, "feature"))
+        alpha = pm.Normal("alpha", shape=1)
+        beta = pm.Normal("beta", shape=1)
+        pm.Deterministic("signal", sensor_a @ alpha + sensor_b @ beta)
+    idata = az.from_dict(posterior={"alpha": [[[10.0]]], "beta": [[[1.0]]]})
+
+    _, relationships, ids = report_data(model, tmp_path, idata=idata)
+    axes = plot(relationships, ids, "signal")["axes"]
+    labels = {axis["values"][0]: axis["label"] for axis in axes}
+    for start, sensor in [(1.0, "sensor_a"), (3.0, "sensor_b")]:
+        assert sensor in labels[start]
+        assert "temperature" in labels[start]
+    assert labels[1.0] != labels[3.0]
+
+
+@pytest.mark.parametrize("use", ["output-columns", "scalar-index"])
+@pytest.mark.parametrize("rename", [False, True], ids=["generated-ordinals", "clashing-name"])
+def test_coefficients_outside_the_contracted_axis_keep_their_own_order(tmp_path, use, rename):
+    with pm.Model(coords={"feature": [1, 0]}) as model:
+        design = pm.Data("design", np.eye(2), dims=(None, "feature"))
+        weights = pm.Normal("weights", mu=[1.0, 9.0], sigma=0.1)
+        if use == "output-columns":
+            # Broadcasting weights along the last axis scales the output columns.
+            coefficient = pm.Normal("matrix", shape=(2, 2)) * weights
+        else:
+            coefficient = pm.Normal("vector", shape=2) * weights[0]
+        pm.Deterministic("product", design @ coefficient)
+        x = pm.Data("x", [-1.0, 1.0])
+        pm.Deterministic("line", x * weights[0])
+        idata = pm.sample_prior_predictive(draws=2, random_seed=42)
+    idata.prior = idata.prior.isel(weights_dim_0=[1, 0])
+    if rename:
+        # A name collision can make these ordinals indistinguishable from feature labels.
+        idata.prior = idata.prior.rename({"weights_dim_0": "feature"})
+
+    report, relationships, ids = report_data(model, tmp_path, idata=idata)
+    saved = report_payload(report)["draws"][ids["weights"]]["prior"]
+    np.testing.assert_allclose(saved["values"], idata.prior.weights.values[0].T)
+    axis = saved["axes"][0]
+    ordinal_keys = ["number:1/1", "number:0/1"]
+    assert (rename and axis.get("saved_coordinates")) or axis["keys"] == ordinal_keys
+    line = plot(relationships, ids, "line")
+    if rename and "prior" not in line["sources"]:
+        assert "matched draws for weights" in line["note"]
+    else:
+        values = line["sources"]["prior"]["values"]
+        np.testing.assert_allclose(np.asarray(values)[:, 0, [0, -1]], idata.prior.line.values[0])
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["coordinate-removed", "named-at-sampling"])
+def test_indexed_coefficient_agrees_with_sampled_line_without_a_design_matrix(tmp_path, declared):
+    with pm.Model(coords={"feature": [1, 0]}) as model:
+        weights = pm.Normal(
+            "weights", mu=[1.0, 9.0], sigma=0.1, dims="feature" if declared else None
+        )
+        x = pm.Data("x", [-1.0, 1.0])
+        pm.Deterministic("line", weights[0] * x)
+        idata = pm.sample_prior_predictive(
+            draws=2, random_seed=42, idata_kwargs={"dims": {"weights": ["feature"]}}
+        )
+    if declared:
+        # xarray still exposes [0, 1] for the dimension after its coordinate is removed.
+        idata.prior = idata.prior.drop_vars("feature")
+    report, relationships, ids = report_data(model, tmp_path, idata=idata)
+    payload = report_payload(report)
+    saved = payload["draws"][ids["weights"]]["prior"]
+    np.testing.assert_allclose(saved["values"], idata.prior.weights.values[0].T)
+    line = plot(relationships, ids, "line")
+    if "prior" in line["sources"]:
+        curves = np.asarray(line["sources"]["prior"]["values"])[:, 0]
+        np.testing.assert_allclose(curves[:, [0, -1]], idata.prior.line.values[0])
+    else:
+        assert "matched draws for weights" in line["note"]
+    axis = saved["axes"][0]
+    weight_node = next(node for node in payload["nodes"] if node["id"] == ids["weights"])
+    assert axis.get("saved_coordinates") or axis["keys"] == weight_node["chart"]["axes"][0]["keys"]
 
 
 def test_grouped_logit_and_verified_predictive_rows(tmp_path):
@@ -203,15 +462,25 @@ def test_relationship_overrides_validate_domains_and_slice_inputs(tmp_path):
         report_data(model, tmp_path, relationships=options)
 
 
-def test_predictive_intervals_require_matching_observation_labels(tmp_path):
-    with pm.Model(coords={"row": ["a", "b"]}) as model:
-        x = pm.Data("x", [0.0, 1.0], dims="row")
-        pm.Normal("y", mu=x**2, sigma=1, observed=[0.0, 1.0], dims="row")
+@pytest.mark.parametrize(
+    ("dim", "coords", "index_origin"),
+    [
+        pytest.param("row", {"row": ["a", "b"]}, 0, id="declared"),
+        pytest.param(None, {}, 1, id="one-based"),
+    ],
+)
+def test_predictive_intervals_require_matching_observation_labels(
+    tmp_path, dim, coords, index_origin
+):
+    with pm.Model(coords=coords) as model:
+        x = pm.Data("x", [0.0, 1.0], dims=dim)
+        pm.Normal("y", mu=x**2, sigma=1, observed=[0.0, 1.0], dims=dim)
     idata = az.from_dict(
         prior_predictive={"y": [[[0.0, 2.0], [1.0, 3.0], [4.0, 6.0]]]},
         constant_data={"x": [0.0, 1.0]},
-        coords={"row": ["a", "b"]},
-        dims={"x": ["row"], "y": ["row"]},
+        coords=coords,
+        dims={"x": [dim], "y": [dim]} if dim else None,
+        index_origin=index_origin,
     )
     _, relationships, ids = report_data(
         model, tmp_path, idata=idata, max_draws=2, include_predictive=True
@@ -225,9 +494,219 @@ def test_predictive_intervals_require_matching_observation_labels(tmp_path):
         "lower": 0.2,
         "upper": 3.8,
     }
-    idata.prior_predictive = idata.prior_predictive.isel(row=[1, 0])
+    idata.prior_predictive = idata.prior_predictive.isel({dim or "y_dim_0": [1, 0]})
     _, relationships, ids = report_data(model, tmp_path, idata=idata, include_predictive=True)
     assert "predictive" not in target(relationships, ids, "y")
+
+
+@pytest.mark.parametrize("outcome_dim", ["row", None], ids=["missing-labels", "generated-ordinals"])
+def test_predictive_outcomes_use_verified_model_rows(tmp_path, outcome_dim):
+    labels = [0, 1] if outcome_dim else [1, 0]
+    with pm.Model(coords={"row": labels}) as model:
+        x = pm.Data("x", [-1.0, 1.0], dims="row")
+        pm.Normal("y", mu=x**2, sigma=1, observed=[0.0, 1.0], dims=outcome_dim)
+    idata = az.from_dict(
+        prior_predictive={"y": [[[10.0, 90.0]]]},
+        constant_data={"x": [-1.0, 1.0]},
+        coords={"row": labels},
+        dims={"x": ["row"], "y": [outcome_dim]},
+    )
+    _, relationships, ids = report_data(model, tmp_path, idata=idata, include_predictive=True)
+    rows = target(relationships, ids, "y")["predictive"]["prior"]["rows"]
+    assert [(row["x"], row["value"]) for row in rows] == [([-1.0], 10.0), ([1.0], 90.0)]
+
+    dim = idata.prior_predictive.y.dims[-1]
+    reversed_rows = idata.prior_predictive.isel({dim: [1, 0]})
+    idata.prior_predictive = reversed_rows.drop_vars(dim) if outcome_dim else reversed_rows
+    _, relationships, ids = report_data(model, tmp_path, idata=idata, include_predictive=True)
+    assert "predictive" not in target(relationships, ids, "y")
+
+
+def test_transposed_inference_dims_match_rectangular_model_axes(tmp_path):
+    with pm.Model() as model:
+        matrix = pm.Flat("matrix", shape=(2, 3))
+        x = pm.Data("x", [-1.0, 1.0])
+        pm.Deterministic("mu", matrix[1][0] * x)
+    values = np.arange(6).reshape(1, 1, 2, 3)
+    prior = xr.Dataset({"matrix": (("chain", "draw", "origin", "destination"), values)})
+    posterior = (prior + 100).transpose("chain", "draw", "destination", "origin")
+    _, relationships, ids = report_data(
+        model, tmp_path, idata=az.InferenceData(prior=prior, posterior=posterior)
+    )
+    sources = plot(relationships, ids, "mu")["sources"]
+    assert sources["prior"]["values"][0][0][::80] == [-3, 3]
+    assert sources["posterior"]["values"][0][0][::80] == [-103, 103]
+
+
+@pytest.mark.parametrize(
+    ("dims", "reorder", "index_origin"),
+    [
+        pytest.param(None, "transpose", 0, id="generated-transpose"),
+        pytest.param(None, "reverse-rows", 0, id="generated-reverse-rows"),
+        pytest.param(None, "reverse-rows", 1, id="one-based-reverse-rows"),
+        pytest.param(["origin", "destination"], "transpose", 0, id="declared-transpose"),
+        pytest.param(["origin", "destination"], "reverse-rows", 1, id="one-based-declared-axes"),
+    ],
+)
+def test_model_indexed_relationship_preserves_arviz_matrix_cell(
+    tmp_path, dims, reorder, index_origin
+):
+    with pm.Model() as model:
+        for dim in dims or ():
+            model.add_coord(dim, length=2)
+        matrix = pm.Flat("matrix", shape=(2, 2), dims=dims)
+        x = pm.Data("x", [-1.0, 1.0])
+        pm.Deterministic("line", matrix[1][0] * x)
+    draws = np.array([[[[1, 2], [3, 4]], [[11, 12], [13, 14]]]])
+    idata = az.from_dict(
+        prior={"matrix": draws},
+        posterior={"matrix": draws + 100},
+        dims={"matrix": dims},
+        index_origin=index_origin,
+    )
+    row, col = idata.prior.matrix.dims[-2:]
+    if reorder == "transpose":
+        idata.posterior = idata.posterior.transpose("chain", "draw", col, row)
+    else:
+        idata.posterior = idata.posterior.isel({row: [1, 0]})
+    _, relationships, ids = report_data(model, tmp_path, idata=idata)
+    sources = plot(relationships, ids, "line")["sources"]
+    for source in ("prior", "posterior"):
+        cell = {row: index_origin + 1, col: index_origin}
+        expected = getattr(idata, source).matrix.sel(cell).values.ravel()
+        slopes = [sample[0][-1] for sample in sources[source]["values"]]  # line at x = 1
+        np.testing.assert_array_equal(slopes, expected)
+
+
+def test_indexed_relationship_omits_draws_missing_the_referenced_model_element(tmp_path):
+    with pm.Model() as model:
+        weight = pm.Flat("weight", shape=2)
+        x = pm.Data("x", [-1.0, 1.0])
+        pm.Deterministic("line", weight[0] * x)
+    weights = np.array([[[1.0, 10.0], [2.0, 20.0]]])
+    idata = az.from_dict(prior={"weight": weights}, posterior={"weight": weights + 100})
+    idata.posterior = idata.posterior.isel(weight_dim_0=[1, 1])
+
+    _, relationships, ids = report_data(model, tmp_path, idata=idata)
+    sources = plot(relationships, ids, "line")["sources"]
+    assert [sample[0][-1] for sample in sources["prior"]["values"]] == [1, 2]
+    assert "posterior" not in sources
+
+
+def test_adding_a_transposed_prior_cannot_change_a_posterior_matrix_cell(tmp_path):
+    with pm.Model() as model:
+        matrix = pm.Flat("matrix", shape=(2, 2))
+        x = pm.Data("x", [-1.0, 1.0])
+        pm.Deterministic("line", matrix[1][0] * x)
+    matrix_values = np.array([[[[1.0, 2.0], [3.0, 4.0]]]])
+    idata = az.from_dict(
+        prior={"matrix": matrix_values},
+        posterior={"matrix": matrix_values + 100},
+        dims={"matrix": ["origin", "destination"]},
+    )
+    idata.prior = idata.prior.transpose("chain", "draw", "destination", "origin")
+    for inference in (az.InferenceData(posterior=idata.posterior), idata):
+        report, relationships, ids = report_data(model, tmp_path, idata=inference)
+        saved = report_payload(report)["draws"][ids["matrix"]]["posterior"]
+        saved_axes = [axis["name"] for axis in saved["axes"]]
+        assert set(saved_axes) == {"origin", "destination"}
+        expected = inference.posterior.matrix.isel(chain=0, draw=0).transpose(*saved_axes)
+        np.testing.assert_array_equal([row[0] for row in saved["values"]], expected.values.ravel())
+        # Omit an unresolvable model index or evaluate its actual cell.
+        relationship = plot(relationships, ids, "line")
+        posterior = relationship["sources"].get("posterior")
+        if posterior is not None:
+            assert posterior["values"][0][0][-1] == 103
+        if not relationship["sources"]:
+            assert "matched draws for matrix" in relationship["note"]
+
+
+@pytest.mark.parametrize(
+    "bands",
+    [
+        pytest.param(pd.IntervalIndex.from_breaks([0, 5, 20]), id="intervals"),
+        pytest.param(pd.period_range("2026-01", periods=2, freq="M"), id="periods"),
+    ],
+)
+def test_group_relationships_match_typed_labels_after_reordering(tmp_path, bands):
+    with pm.Model(coords={"band": bands}) as model:
+        x = pm.Data("x", [-1.0, 1.0])
+        idx = pm.Data("band_index", [0, 1])
+        effect = pm.Normal("effect", dims="band")
+        pm.Deterministic("line", effect[idx] * x)
+    prior = np.array([[[1, 51], [2, 52]]])
+    idata = az.from_dict(
+        prior={"effect": prior},
+        posterior={"effect": prior + 100},
+        dims={"effect": ["band"]},
+        coords={"band": bands},
+    )
+    idata.posterior = idata.posterior.isel(band=[1, 0])
+    _, relationships, ids = report_data(model, tmp_path, idata=idata)
+    sources = plot(relationships, ids, "line")["sources"]
+    assert set(sources) == {"prior", "posterior"}
+    for source in sources:
+        slopes = [[curve[-1] for curve in sample] for sample in sources[source]["values"]]
+        expected = getattr(idata, source).effect.sel(band=bands).values[0]
+        np.testing.assert_array_equal(slopes, expected)
+
+
+def test_predictive_rows_do_not_swap_when_date_keys_collide(tmp_path):
+    days = np.array([date(2026, 1, 1), datetime(2026, 1, 1)], dtype=object)
+    with pm.Model(coords={"day": days}) as model:
+        x = pm.Data("x", [-1.0, 1.0], dims="day")
+        slope = pm.Normal("slope")
+        pm.Normal("y", slope * x, 1, observed=[2.0, 9.0], dims="day")
+    predictive = xr.Dataset(
+        {"y": (("chain", "draw", "day"), [[[1.0, 100.0], [3.0, 102.0]]])},
+        coords={"day": days},
+    )
+    constant = xr.Dataset({"x": (("day",), [-1.0, 1.0])}, coords={"day": days})
+    idata = az.InferenceData(
+        posterior_predictive=predictive.isel(day=[1, 0]), constant_data=constant
+    )
+    _, relationships, ids = report_data(model, tmp_path, idata=idata, include_predictive=True)
+    # Omitting an ambiguous overlay also preserves the report's row-alignment contract.
+    layer = target(relationships, ids, "y").get("predictive", {}).get("posterior")
+    if layer is not None:
+        assert sorted((row["x"][0], row["value"]) for row in layer["rows"]) == [(-1, 2), (1, 101)]
+
+
+@pytest.mark.parametrize(
+    ("saved_dims", "same_rows"),
+    [
+        pytest.param(None, True, id="matching-rows"),
+        pytest.param(None, False, id="different-rows"),
+        pytest.param(["first", "second"], False, id="ambiguous-square-axes"),
+    ],
+)
+def test_predictive_rows_validate_model_axes_of_transposed_constant_data(
+    tmp_path, saved_dims, same_rows
+):
+    features = np.array([[0.0, 2.0], [5.0, 7.0]])
+    with pm.Model() as model:
+        x = pm.Data("x", features)
+        weight = pm.Normal("weight", shape=2)
+        pm.Normal("y", x @ weight, observed=[0.0, 1.0])
+
+    saved_features = features if same_rows else features.T
+    idata = az.from_dict(
+        posterior_predictive={"y": [[[10.0, 90.0], [12.0, 92.0]]]},
+        constant_data={"x": saved_features},
+        dims={"x": saved_dims},
+    )
+    # Changing storage order can make a different predictor matrix look identical.
+    row_axis, feature_axis = idata.constant_data.x.dims
+    idata.constant_data = idata.constant_data.transpose(feature_axis, row_axis)
+    _, relationships, ids = report_data(model, tmp_path, idata=idata, include_predictive=True)
+    layers = target(relationships, ids, "y").get("predictive", {})
+    if same_rows:
+        assert "posterior" in layers
+        rows = layers["posterior"]["rows"]
+        assert [row["x"] for row in rows] == features.tolist()
+        assert [row["value"] for row in rows] == [11.0, 91.0]
+    else:
+        assert "posterior" not in layers
 
 
 def test_predictive_intervals_match_likelihood_data_and_fixed_inputs(tmp_path):
@@ -268,6 +747,33 @@ def test_predictive_intervals_match_likelihood_data_and_fixed_inputs(tmp_path):
     pm.set_data({"sd": [100.0, 100.0]}, model=model)
     _, relationships, ids = report_data(model, tmp_path, idata=idata, include_predictive=True)
     assert "predictive" not in target(relationships, ids, "y")
+
+
+def test_fixed_predictive_input_needs_shared_draw_identity(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", [-1.0, 1.0])
+        b = pm.Normal("b")
+        pm.Normal("y", mu=x + b, sigma=1, observed=[0.0, 1.0])
+    idata = az.from_dict(
+        posterior={"b": [[0.0, 100.0]]},
+        posterior_predictive={"y": [[[1.0, 2.0], [101.0, 102.0]]]},
+        constant_data={"x": [-1.0, 1.0]},
+    )
+    # Its virtual draw index is now 0, even though these outcomes came from draw 1.
+    idata.posterior_predictive = idata.posterior_predictive.isel(draw=[1]).drop_vars("draw")
+    settings = {("y", "mu"): {"fixed": {"b": 0.0}}}
+    _, relationships, ids = report_data(
+        model, tmp_path, idata=idata, relationships=settings, include_predictive=True
+    )
+    assert "predictive" not in target(relationships, ids, "y")
+
+    # A parameter saved alongside its outcomes shares their draw axis directly.
+    idata.posterior_predictive["b"] = (("chain", "draw"), [[100.0]])
+    settings[("y", "mu")]["fixed"]["b"] = 100.0
+    _, relationships, ids = report_data(
+        model, tmp_path, idata=idata, relationships=settings, include_predictive=True
+    )
+    assert "posterior" in target(relationships, ids, "y")["predictive"]
 
 
 @pytest.mark.parametrize("value", [np.inf, -np.inf, np.nan])
