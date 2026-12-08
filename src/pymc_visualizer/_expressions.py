@@ -164,15 +164,15 @@ def _expression(var, refs, budget, constants):
         name = raw_name.lower()
         if name == "identity":
             return _expression(inputs[0], refs, budget, constants)
-        if name in _INFIX or name in _FUNCTIONS or name == "switch":
+        if name in _INFIX or name in _FUNCTIONS or name in {"reciprocal", "switch"}:
             operands = [without_padding(arg, refs) for arg in inputs]
             if max(arg.ndim for arg in operands) < var.ndim:
                 # The leading axes are significant unless another operand restores them.
                 operands = inputs
-            return {
-                "op": name,
-                "args": [_expression(arg, refs, budget, constants) for arg in operands],
-            }
+            args = [_expression(arg, refs, budget, constants) for arg in operands]
+            if name == "reciprocal":
+                return {"op": "true_div", "args": [_literal("1"), *args]}
+            return {"op": name, "args": args}
         raise ValueError(f"Unsupported operation: {raw_name}.")
     raise ValueError(f"Unsupported operation: {type(op).__name__}.")
 

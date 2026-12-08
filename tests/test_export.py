@@ -19,6 +19,377 @@ def payload(report):
     return json.loads(match[1])
 
 
+def test_random_walk_distributions_before_sampling(tmp_path):
+    with pm.Model(coords={"time": range(6)}) as model:
+        step_size = pm.Exponential("step_size", 10)
+        pm.GaussianRandomWalk(
+            "volatility", sigma=step_size, dims="time", init_dist=pm.Normal.dist(1, 100)
+        )
+        pm.MvGaussianRandomWalk(
+            "bivariate",
+            mu=[0.5, 1.5],
+            cov=np.eye(2),
+            init_dist=pm.MvNormal.dist(mu=[1.0, -2.0], cov=np.diag([2.0, 3.0])),
+            shape=(7, 2),
+        )
+        pm.RandomWalk(
+            "exponential",
+            init_dist=pm.Normal.dist(0, 1),
+            innovation_dist=pm.Exponential.dist(lam=4.0),
+            steps=6,
+        )
+        pm.RandomWalk(
+            "laplace",
+            init_dist=pm.Normal.dist(0, 1),
+            innovation_dist=pm.Laplace.dist(0, 2),
+            steps=6,
+        )
+
+    report = export_html(model, tmp_path / "model.html")
+    description = payload(report.read_text(encoding="utf-8"))
+    nodes = {node["name"]: node for node in description["nodes"]}
+    walk = nodes["volatility"]
+    assert walk["distribution"]["family"] == "RandomWalk"
+    initial, increment, length = walk["distribution"]["parameters"]
+    assert initial["expression"] == "Normal(mu=1, sigma=100)"
+    assert increment["expression"] == "Normal(mu=0.0, sigma=step_size)"
+    assert increment["distribution"]["parameters"][1]["tree"] == {
+        "op": "ref",
+        "id": nodes["step_size"]["id"],
+    }
+    assert length["expression"] == "6"
+    assert walk["chart"] is None
+    assert "draws" not in description
+    initial, increment, length = nodes["bivariate"]["distribution"]["parameters"]
+    assert initial["expression"] == (
+        "MvNormal(mu=array([1.0, -2.0]), cov=array([[2.0, 0.0], [0.0, 3.0]]))"
+    )
+    assert increment["expression"] == (
+        "MvNormal(mu=array([0.5, 1.5]), cov=array([[1.0, 0.0], [0.0, 1.0]]))"
+    )
+    assert all("note" not in parameter for parameter in (initial, increment, length))
+    assert length["expression"] == "7"
+    exponential = nodes["exponential"]["distribution"]["parameters"][1]
+    assert exponential["expression"] == "Exponential(scale=1 / 4.0)"
+    assert "note" not in exponential
+    laplace = nodes["laplace"]["distribution"]["parameters"][1]
+    assert laplace["expression"] == "Laplace(Operator parameter 1=0, Operator parameter 2=2)"
+
+
+@pytest.mark.parametrize(
+    ("family", "value", "signature", "dist", "builtin_names"),
+    [
+        (
+            "Exponential",
+            4.0,
+            "()->()",
+            lambda rate, size: pm.Exponential.dist(lam=rate, size=size),
+            ["scale"],
+        ),
+        (
+            "MvNormal",
+            [1.0, -2.0],
+            "(n)->(n)",
+            lambda mean, size: pm.MvNormal.dist(mu=mean, cov=np.eye(2), size=size),
+            ["mu", "cov"],
+        ),
+    ],
+    ids=["rate-versus-scale", "fixed-covariance"],
+)
+def test_random_walk_custom_component_named_like_builtin(
+    tmp_path, family, value, signature, dist, builtin_names
+):
+    with pm.Model() as model:
+        argument = pm.Data("argument", value)
+        custom = pm.CustomDist.dist(argument, class_name=family, signature=signature, dist=dist)
+        pm.RandomWalk("walk", init_dist=dist(argument, None), innovation_dist=custom, steps=4)
+
+    report = export_html(model, tmp_path / "model.html")
+    nodes = payload(report.read_text(encoding="utf-8"))["nodes"]
+    walk = next(node for node in nodes if node["name"] == "walk")
+    initial, increment, _ = walk["distribution"]["parameters"]
+    assert initial["distribution"]["family"] == increment["distribution"]["family"] == family
+    assert [p["name"] for p in initial["distribution"]["parameters"]] == builtin_names
+    (parameter,) = increment["distribution"]["parameters"]
+    assert (parameter["name"], parameter["expression"]) == ("Operator parameter 1", "argument")
+    assert "Operator parameter 1=argument" in increment["expression"]
+
+
+def test_random_walk_length_uses_unlabeled_dimensions_and_symbolic_steps(tmp_path):
+    with pm.Model() as model:
+        model.add_coord("time", length=28)
+        steps = pm.Data("n_steps", np.int64(4))
+        pm.GaussianRandomWalk("unlabeled", dims="time", init_dist=pm.Normal.dist(0, 1))
+        pm.GaussianRandomWalk("symbolic", steps=steps, init_dist=pm.Normal.dist(0, 1))
+        pm.MvGaussianRandomWalk(
+            "bivariate",
+            steps=steps,
+            mu=np.zeros(2),
+            cov=np.eye(2),
+            init_dist=pm.MvNormal.dist(mu=np.zeros(2), cov=np.eye(2)),
+        )
+
+    report = export_html(model, tmp_path / "model.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    assert nodes["unlabeled"]["distribution"]["parameters"][-1]["expression"] == "28"
+    for name, shape in (("symbolic", [5]), ("bivariate", [5, 2])):
+        assert nodes[name]["shape"] == shape
+        assert nodes[name]["distribution"]["parameters"][-1] == {
+            "name": "Length",
+            "expression": "n_steps + 1",
+            "tree": {
+                "op": "add",
+                "args": [
+                    {"op": "ref", "id": nodes["n_steps"]["id"]},
+                    {"op": "literal", "text": "1"},
+                ],
+            },
+        }
+
+
+def test_random_walk_rejects_draws_for_a_different_declared_length(tmp_path):
+    with pm.Model() as model:
+        model.add_coord("time", length=28)
+        pm.GaussianRandomWalk("walk", dims="time", init_dist=pm.Normal.dist(0, 1))
+
+    idata = az.from_dict(
+        prior={"walk": np.zeros((1, 2, 28))},
+        posterior={"walk": np.zeros((1, 2, 7))},
+        dims={"walk": ["time"]},
+    )
+    report = export_html(model, tmp_path / "model.html", idata=idata)
+    description = payload(report.read_text(encoding="utf-8"))
+    (walk,) = description["nodes"]
+    assert walk["shape"] == [28]
+    assert walk["distribution"]["parameters"][-1]["expression"] == "28"
+    assert set(description["draws"][walk["id"]]) == {"prior"}
+
+
+@pytest.mark.parametrize(
+    ("series_source", "wrong_shape"),
+    [("declared", (7, 28)), ("data_shape", (2, 7)), ("computed", (7, 28))],
+)
+def test_walk_and_deterministic_validate_all_named_axes(tmp_path, series_source, wrong_shape):
+    with pm.Model() as model:
+        if series_source == "data_shape":
+            pm.Data("series_index", np.arange(2), dims="series")
+        elif series_source == "computed":
+            extra_series = pm.Data("extra_series", np.int64(1))
+            model.add_coord("series", length=extra_series + 1)
+        else:
+            model.add_coord("series", length=2)
+        model.add_coord("time", length=28)
+        walk = pm.GaussianRandomWalk(
+            "walk", dims=("series", "time"), init_dist=pm.Normal.dist(0, 1)
+        )
+        pm.Deterministic("exp_walk", pt.exp(walk), dims=("series", "time"))
+
+    names = ("walk", "exp_walk")
+    idata = az.from_dict(
+        prior={name: np.zeros((1, 2, 2, 28)) for name in names},
+        posterior={name: np.zeros((1, 2, *wrong_shape)) for name in names},
+        dims={name: ["series", "time"] for name in names},
+    )
+    report = export_html(model, tmp_path / "model.html", idata=idata)
+    description = payload(report.read_text(encoding="utf-8"))
+    nodes = {node["name"]: node for node in description["nodes"]}
+    for name in names:
+        node = nodes[name]
+        assert node["shape"] == [2, 28]
+        assert set(description["draws"][node["id"]]) == {"prior"}
+
+
+@pytest.mark.parametrize(
+    ("step_expression", "formula", "lengths"),
+    [
+        (lambda n: n + 1, "(n_steps + 1) + 1", (6, 9)),
+        (lambda n: 2 * (n - 1), "2 * (n_steps - 1) + 1", (7, 13)),
+    ],
+)
+def test_random_walk_validates_draws_against_computed_steps(
+    tmp_path, step_expression, formula, lengths
+):
+    with pm.Model() as model:
+        steps = pm.Data("n_steps", np.int64(4))
+        pm.GaussianRandomWalk("walk", steps=step_expression(steps), init_dist=pm.Normal.dist(0, 1))
+
+    idata = az.from_dict(
+        prior={"walk": np.zeros((1, 2, lengths[0]))},
+        posterior={"walk": np.zeros((1, 2, lengths[1]))},
+    )
+    for count, length, source in zip((4, 7), lengths, ("prior", "posterior"), strict=True):
+        model.set_data("n_steps", np.int64(count))
+        report = export_html(model, tmp_path / "model.html", idata=idata)
+        description = payload(report.read_text(encoding="utf-8"))
+        _, walk = description["nodes"]
+        assert walk["shape"] == [length]
+        assert walk["distribution"]["parameters"][-1]["expression"] == formula
+        assert set(description["draws"][walk["id"]]) == {source}
+
+
+def test_random_walk_validates_draws_against_indexed_steps(tmp_path):
+    with pm.Model() as model:
+        counts = pm.Data("counts", np.array([4, 8]))
+        pm.GaussianRandomWalk("walk", steps=counts[0], init_dist=pm.Normal.dist(0, 1))
+
+    idata = az.from_dict(
+        prior={"walk": np.zeros((1, 2, 5))},
+        posterior={"walk": np.zeros((1, 2, 9))},
+    )
+    for values, length, source in (([4, 8], 5, "prior"), ([8], 9, "posterior")):
+        model.set_data("counts", np.array(values))
+        report = export_html(model, tmp_path / "model.html", idata=idata)
+        description = payload(report.read_text(encoding="utf-8"))
+        walk = next(node for node in description["nodes"] if node["name"] == "walk")
+        assert walk["shape"] == [length]
+        assert walk["distribution"]["parameters"][-1]["expression"] == "counts[0] + 1"
+        assert set(description["draws"][walk["id"]]) == {source}
+
+
+@pytest.mark.parametrize(
+    "select_count",
+    [
+        lambda counts, row: counts[row, 1],
+        lambda counts, row: counts[row][1],
+        lambda counts, row: counts[:, 1][row],
+    ],
+    ids=["tuple-index", "row-then-column", "column-then-row"],
+)
+def test_random_walk_length_from_same_stored_matrix_entry(tmp_path, select_count):
+    with pm.Model() as model:
+        counts = pm.Data("counts", np.array([[2, 8], [5, 0]]))
+        row = pm.Data("row", np.int64(0))
+        walk = pm.GaussianRandomWalk(
+            "walk", steps=select_count(counts, row), init_dist=pm.Normal.dist(0, 1)
+        )
+
+    idata = az.from_dict(
+        prior={"walk": np.zeros((1, 2, 9))}, posterior={"walk": np.zeros((1, 2, 1))}
+    )
+    for index, source in ((0, "prior"), (-1, "posterior")):
+        model.set_data("row", np.int64(index))
+        model_shape = walk.shape.eval().tolist()
+        report = export_html(model, tmp_path / "model.html", idata=idata)
+        description = payload(report.read_text(encoding="utf-8"))
+        node = next(node for node in description["nodes"] if node["name"] == "walk")
+        assert set(description["draws"][node["id"]]) == {source}
+        assert node["shape"] == model_shape
+
+
+def test_random_walk_length_with_a_latent_index_stays_symbolic(tmp_path):
+    draws_requested = []
+
+    def draw_row(*, rng, size):
+        draws_requested.append(size)
+        return rng.integers(2, size=size, dtype=np.int64)
+
+    with pm.Model() as model:
+        counts = pm.Data("counts", np.array([4, 8]))
+        row = pm.CustomDist(
+            "row",
+            random=draw_row,
+            logp=lambda value: pm.logp(pm.Bernoulli.dist(0.5), value),
+            dtype="int64",
+        )
+        pm.GaussianRandomWalk("walk", steps=counts[row], init_dist=pm.Normal.dist(0, 1))
+
+    # Each group has a valid length conditional on its own draws of row.
+    idata = az.from_dict(
+        prior={"row": [[0, 0]], "walk": np.zeros((1, 2, 5))},
+        posterior={"row": [[1, 1]], "walk": np.zeros((1, 2, 9))},
+    )
+    report = export_html(model, tmp_path / "model.html", idata=idata)
+    description = payload(report.read_text(encoding="utf-8"))
+    walk = next(node for node in description["nodes"] if node["name"] == "walk")
+    assert draws_requested == []
+    assert walk["shape"] == [None]
+    assert walk["distribution"]["parameters"][-1]["expression"] == "counts[row] + 1"
+    assert set(description["draws"][walk["id"]]) == {"prior", "posterior"}
+
+
+@pytest.mark.parametrize("resized_shape", [(3, 5), (2, 9)], ids=["batch", "time"])
+def test_random_walk_and_pointwise_transform_validate_shape_without_dims(tmp_path, resized_shape):
+    with pm.Model() as model:
+        sigma = pm.Data("sigma", np.array([0.3, 0.7]))
+        steps = pm.Data("steps", np.int64(4))
+        walk = pm.GaussianRandomWalk("walk", sigma=sigma, steps=steps, init_dist=pm.Normal.dist())
+        pm.Deterministic("scale", pt.exp(walk))
+
+    initial_shape = walk.shape.eval().tolist()
+    initial = np.zeros((1, 2, *initial_shape))
+    resized = np.zeros((1, 2, *resized_shape))
+    idata = az.from_dict(
+        prior={"walk": initial, "scale": np.exp(initial)},
+        posterior={"walk": resized, "scale": np.exp(resized)},
+    )
+    for (series, length), source in ((initial_shape, "prior"), (resized_shape, "posterior")):
+        model.set_data("sigma", np.linspace(0.3, 0.7, series))
+        model.set_data("steps", np.int64(length - 1))
+        report = export_html(model, tmp_path / "model.html", idata=idata)
+        description = payload(report.read_text(encoding="utf-8"))
+        nodes = {node["name"]: node for node in description["nodes"]}
+        sources = {name: set(description["draws"][nodes[name]["id"]]) for name in ("walk", "scale")}
+        assert sources == {"walk": {source}, "scale": {source}}
+        assert nodes["walk"]["shape"] == nodes["scale"]["shape"] == walk.shape.eval().tolist()
+
+
+def test_random_walk_explicit_batch_size_and_broadcast_offsets(tmp_path):
+    def component():
+        return pm.CustomDist.dist(0.0, dist=lambda mu, size: pm.Normal.dist(mu, 1, size=size))
+
+    with pm.Model() as model:
+        series = pm.Data("series", np.int64(2))
+        offsets = pm.Data("offsets", [-1.0, 0.0, 1.0])
+        walk = pm.RandomWalk(
+            "walk", init_dist=component(), innovation_dist=component(), size=series, steps=4
+        )
+        shifted = pm.Deterministic("shifted", offsets[:, None, None] + walk)
+
+    for batch in (2, 1):
+        model.set_data("series", np.int64(batch))
+        report = export_html(model, tmp_path / "model.html")
+        nodes = {
+            node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]
+        }
+        assert nodes["walk"]["shape"] == walk.shape.eval().tolist() == [batch, 5]
+        assert nodes["shifted"]["shape"] == shifted.shape.eval().tolist() == [3, batch, 5]
+
+
+def test_random_walk_length_follows_resized_data(tmp_path):
+    with pm.Model() as model:
+        returns = pm.Data("returns", np.zeros((2, 12)), dims=("series", "time"))
+        pm.GaussianRandomWalk("named", dims="time", init_dist=pm.Normal.dist(0, 1))
+        pm.GaussianRandomWalk("shaped", shape=(returns.shape[-1],), init_dist=pm.Normal.dist(0, 1))
+
+    for length in (12, 9):
+        model.set_data("returns", np.zeros((2, length)))
+        report = export_html(model, tmp_path / "model.html", max_values=0)
+        nodes = {
+            node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]
+        }
+        for name in ("named", "shaped"):
+            walk = nodes[name]
+            assert walk["shape"] == [length]
+            assert walk["distribution"]["parameters"][-1]["expression"] == str(length)
+
+
+def test_random_walk_keeps_explicit_singleton_batch_axes(tmp_path):
+    with pm.Model() as model:
+        beta = pm.Normal("beta", shape=3)
+        pm.GaussianRandomWalk("row", mu=beta[None, :], steps=4, init_dist=pm.Normal.dist(0, 1))
+        pm.GaussianRandomWalk("vector", mu=beta, steps=4, init_dist=pm.Normal.dist(0, 1))
+
+    report = export_html(model, tmp_path / "model.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    row, vector = (nodes[name] for name in ("row", "vector"))
+    assert row["shape"] == [1, 3, 5]
+    assert vector["shape"] == [3, 5]
+    assert row["distribution"]["parameters"][1]["expression"] == (
+        "Normal(mu=dimshuffle(beta, order=('x', 0)), sigma=1.0)"
+    )
+    assert vector["distribution"]["parameters"][1]["expression"] == "Normal(mu=beta, sigma=1.0)"
+
+
 def test_unnamed_predictor_skips_nonbinary_expressions(tmp_path):
     with pm.Model() as model:
         a = pm.Normal("a")

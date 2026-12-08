@@ -310,6 +310,15 @@ def inspect_volatility(page):
     for name in ("step_size", "nu"):
         select_variable(page, name)
     volatility = select_variable(page, "volatility")
+    distribution = volatility.locator("section").filter(has_text="Model distribution")
+    expect(distribution.locator("math")).to_contain_text("Initial value=Normal(μ=0,σ=100)")
+    expect(distribution.locator("math")).to_contain_text("Increment=Normal(μ=0.0,σ=step_size)")
+    expect(distribution.locator("math")).to_contain_text("Length=28")
+    distribution.get_by_text("Plain text", exact=True).click()
+    expect(distribution.locator("code")).to_contain_text(
+        "Increment=Normal(mu=0.0, sigma=step_size)"
+    )
+    distribution.get_by_text("Plain text", exact=True).click()
     histogram = volatility.locator(".js-plotly-plot")
     first = histogram.evaluate("el => Array.from(el.data[0].x)")
     volatility.get_by_role("combobox", name="time", exact=True).select_option(label="2008-05-06")

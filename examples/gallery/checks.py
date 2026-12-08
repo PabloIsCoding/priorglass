@@ -260,13 +260,12 @@ def check_report(key, payload, observations, idata, limit):
             "one draw across all dates. Open returns for the observed histogram and likelihood."
         )
         parameters = nodes["volatility"]["distribution"]["parameters"]
-        assert parameters and all("note" in parameter for parameter in parameters)
-        results.append(
-            (
-                "unsupported",
-                "volatility shows the random walk family and draws. "
-                "The initialization and transition parameters have expression notices.",
-            )
-        )
+        assert [(parameter["name"], parameter["expression"]) for parameter in parameters] == [
+            ("Initial value", "Normal(mu=0, sigma=100)"),
+            ("Increment", "Normal(mu=0.0, sigma=step_size)"),
+            ("Length", str(len(observations))),
+        ]
+        assert all("note" not in parameter for parameter in parameters)
+        verified("Read the initial value distribution, increment distribution, and walk length.")
         parameter_limit("returns", "sigma", "abs")
     return results

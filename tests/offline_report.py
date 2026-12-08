@@ -490,6 +490,49 @@ def test_offline_math_layout_and_fallback(tmp_path):
         browser.close()
 
 
+def test_offline_random_walk_distribution_before_sampling(tmp_path):
+    with pm.Model(coords={"time": range(6)}) as model:
+        step_size = pm.Exponential("step_size", 10)
+        pm.GaussianRandomWalk(
+            "volatility", sigma=step_size, dims="time", init_dist=pm.Normal.dist(0, 100)
+        )
+        pm.RandomWalk(
+            "scaled_walk",
+            dims="time",
+            init_dist=pm.Normal.dist(0, 1),
+            innovation_dist=pm.Exponential.dist(scale=0.25),
+        )
+
+    report = export_html(model, tmp_path / "volatility.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "volatility")
+        distribution = inspector.locator("section").filter(has_text="Model distribution")
+        equation = distribution.locator("math")
+        expect(equation).to_be_visible()
+        expect(equation).to_have_text(
+            "volatility∼RandomWalk(Initial value=Normal(μ=0,σ=100),"
+            "Increment=Normal(μ=0.0,σ=step_size),Length=6)"
+        )
+        distribution.get_by_text("Plain text", exact=True).click()
+        plain = distribution.locator("code")
+        expect(plain).to_be_visible()
+        expect(plain).to_have_text(
+            "volatility ~ RandomWalk(Initial value=Normal(mu=0, sigma=100), "
+            "Increment=Normal(mu=0.0, sigma=step_size), Length=6)"
+        )
+        page.keyboard.press("Escape")
+
+        inspector = open_variable(page, "scaled_walk")
+        distribution = inspector.locator("section").filter(has_text="Model distribution")
+        expect(distribution.locator("math")).to_contain_text("Increment=Exponential(scale=0.25)")
+        distribution.get_by_text("Plain text", exact=True).click()
+        expect(distribution.locator("code")).to_contain_text("Increment=Exponential(scale=0.25)")
+        browser.close()
+
+
 def test_offline_relationship_plots(tmp_path):
     with pm.Model(coords={"group": ["north", "south"]}) as grouped:
         x = pm.Data("x", [-2.0, 0.0, 2.0])

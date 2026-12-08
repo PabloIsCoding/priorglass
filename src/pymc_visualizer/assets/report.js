@@ -260,14 +260,26 @@ function showDataSummary(node) {
   return plot;
 }
 
+function mathDistributionParameter(parameter) {
+  let value = mathOperator("?");
+  if (parameter.tree) {
+    value = mathExpression(parameter.tree, equationNames);
+  } else if (parameter.distribution) {
+    const { family, parameters } = parameter.distribution;
+    value = parameters
+      ? mathCall(family, parameters.map(mathDistributionParameter))
+      : mathIdentifier(family);
+  }
+  return mathRow(
+    mathIdentifier(greekNames.get(parameter.name) ?? parameter.name), mathOperator("="), value,
+  );
+}
+
 function showDistribution(node) {
   const panel = section("Model distribution");
   const { family, parameters } = node.distribution;
   if (parameters?.length && parameters.every(parameter => !parameter.name.startsWith("Parameter "))) {
-    const args = parameters.map(parameter => mathRow(
-      mathIdentifier(greekNames.get(parameter.name) ?? parameter.name), mathOperator("="),
-      parameter.tree ? mathExpression(parameter.tree, equationNames) : mathOperator("?"),
-    ));
+    const args = parameters.map(mathDistributionParameter);
     const text = parameters.map(parameter => parameter.name + "=" + (parameter.expression ?? "?"));
     showEquation(panel,
       mathRow(mathIdentifier(equationNames.get(node.id)), mathOperator("∼"), mathCall(family, args)),
