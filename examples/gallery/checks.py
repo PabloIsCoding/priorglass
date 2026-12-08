@@ -58,13 +58,6 @@ def check_report(key, payload, observations, idata, limit):
     def verified(message):
         results.append(("verified", message))
 
-    def parameter_limit(name, parameter, operation):
-        param = next(
-            item for item in nodes[name]["distribution"]["parameters"] if item["name"] == parameter
-        )
-        assert operation.lower() in param["note"].lower()
-        results.append(("unsupported", f"{name}, {parameter}. {param['note']}"))
-
     if key.startswith("linear-regression"):
         expected = {(name, "y") for name in ("Intercept", "slope", "sigma")}
         if key == "linear-regression-data":
@@ -267,5 +260,23 @@ def check_report(key, payload, observations, idata, limit):
         ]
         assert all("note" not in parameter for parameter in parameters)
         verified("Read the initial value distribution, increment distribution, and walk length.")
-        parameter_limit("returns", "sigma", "abs")
+        _, _, scale = nodes["returns"]["distribution"]["parameters"]
+        log_volatility = {"op": "ref", "id": node_id("volatility")}
+        precision = {
+            "op": "exp",
+            "args": [{"op": "mul", "args": [{"op": "literal", "text": "-2"}, log_volatility]}],
+        }
+        assert scale["name"] == "sigma"
+        assert "note" not in scale
+        assert scale["tree"] == {
+            "op": "mul",
+            "args": [
+                {
+                    "op": "pow",
+                    "args": [{"op": "abs", "args": [precision]}, {"op": "literal", "text": "-0.5"}],
+                },
+                {"op": "sign", "args": [precision]},
+            ],
+        }
+        verified("On returns, the Student-t scale sigma shows the conversion from model precision.")
     return results

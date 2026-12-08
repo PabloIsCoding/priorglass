@@ -336,7 +336,15 @@ def inspect_volatility(page):
     expect(exp_paths.locator(".scatterlayer")).to_be_visible()
     np.testing.assert_allclose(exp_paths.evaluate("el => el.data[0].y"), np.exp(first_path))
     returns = select_variable(page, "returns")
-    expect(returns.locator("math")).to_contain_text("StudentT")
+    distribution = returns.locator("section").filter(has_text="Model distribution")
+    math = distribution.locator("math")
+    expect(math).to_contain_text("StudentT")
+    expect(math).to_contain_text("σ=abs(exp(−2·volatility))−0.5·sign(exp(−2·volatility))")
+    expect(distribution).not_to_contain_text("Unsupported operation")
+    distribution.get_by_text("Plain text", exact=True).click()
+    expect(distribution.locator("code")).to_contain_text(
+        "sigma=abs(exp(-2 * volatility)) ** (-0.5) * sign(exp(-2 * volatility))"
+    )
     expect(returns.get_by_text("Observed data", exact=True)).to_be_visible()
 
 

@@ -30,7 +30,7 @@ _INFIX = {
     "matmul": ("@", 2),
     "pow": ("**", 3),
 }
-_FUNCTIONS = {"exp", "log", "sqrt", "sin", "cos", "tanh", "neg", "sigmoid"}
+_FUNCTIONS = {"abs", "exp", "log", "sqrt", "sin", "cos", "tanh", "neg", "sigmoid", "sign"}
 
 
 def without_padding(var, refs, *, min_ndim=0):

@@ -417,7 +417,7 @@ def test_failed_expression_does_not_supply_an_unnamed_predictor(tmp_path):
         b = pm.Normal("b")
         c = pm.Normal("c")
         x = np.arange(10.0, 22.0)
-        unsupported = pm.Deterministic("unsupported", x + pt.abs(a))
+        unsupported = pm.Deterministic("unsupported", x + pt.cosh(a))
         pm.Normal("scalar", mu=a + b * c, observed=x)
         pm.Normal("regression", mu=a + b * x, observed=x)
 
@@ -1007,6 +1007,21 @@ def test_matrix_expression_preserves_order_and_shape(tmp_path):
     assert nodes["squeezed"]["formula"] == (
         "dimshuffle(x @ dimshuffle(column, order=(0, 'x')), order=(0,))"
     )
+
+
+def test_student_t_scale_from_symbolic_precision(tmp_path):
+    log_volatility = np.array([-1.0, 0.0, 1.0])
+    with pm.Model() as model:
+        volatility = pm.Data("volatility", log_volatility)
+        returns = pm.StudentT("returns", nu=8, lam=pt.exp(-2 * volatility), observed=np.zeros(3))
+
+    report = export_html(model, tmp_path / "distributions.html")
+    nodes = {node["name"]: node for node in payload(report.read_text(encoding="utf-8"))["nodes"]}
+    _, _, scale = nodes["returns"]["distribution"]["parameters"]
+    assert scale["name"] == "sigma"
+    assert scale["expression"] == "abs(exp(-2 * volatility)) ** (-0.5) * sign(exp(-2 * volatility))"
+    assert "note" not in scale
+    np.testing.assert_allclose(returns.owner.inputs[-1].eval(), np.exp(log_volatility))
 
 
 def test_distribution_equations_preserve_singleton_batch_axes(tmp_path):
