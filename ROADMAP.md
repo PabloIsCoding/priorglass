@@ -2,6 +2,17 @@
 
 Milestones 1–6 are implemented. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
 
+## Project history
+
+| Milestone | What shipped and why |
+| --- | --- |
+| 1 · Offline graph | A single HTML file lets someone explore a PyMC model before fitting it. The graph fills the window, with variable details a click away so larger models have room. |
+| 2 · Distributions and data | Root variables gained prior curves or probability masses. Observations and predictors gained histograms and descriptive statistics. Labeled prior and posterior draws make it clear which information comes from fitting. |
+| 3 · Hierarchical models | Indexed group effects and sums made hierarchical formulas readable. Browser tests opened reports from an installed wheel with the network disabled to check the file a recipient actually gets. |
+| 4 · Typeset equations | Native MathML made expressions such as indexed coefficients and matrix products easier to read offline. The plain-text version preserves the PyMC names for copying. |
+| 5 · Relationships | Curves, surfaces, and slices show how a calculation inside a larger model responds to its inputs. Each sampled curve uses one joint parameter draw. A separate predictive layer shows how individual outcomes can vary. |
+| 6 · Tutorial gallery | Five reports from four official PyMC examples checked coverage beyond our own fixtures. They exposed a missing endpoint in a discrete prior, which we fixed, and showed why the original regression’s unnamed predictor still has no relationship plot. |
+
 ## 1. Export one model end to end
 
 Use a tiny linear regression as the first fixture. Give it a data container `x`, free variables `alpha`, `beta` and `sigma`, a named deterministic `mu = alpha + beta * x`, and an observed Normal variable `y` with mean `mu` and scale `sigma`.

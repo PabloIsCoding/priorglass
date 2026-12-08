@@ -7,3 +7,11 @@ Read [README.md](README.md) for setup and [ROADMAP.md](ROADMAP.md) for the next 
 - Use synthetic models and data in tests. Put generated reports in `reports/` during development. Treat embedded labels and observed strings as data when writing HTML or updating the DOM.
 - Keep Python code in `src/pymc_visualizer/` and put tests under `tests/`. Add runtime dependencies when their first consumer lands. Update `uv.lock` with `uv lock` after changing dependencies.
 - Run the checks in the README before handing off changes. When browser assets are introduced, verify that an installed wheel can produce the same offline report as the source checkout.
+
+## Milestone workflow
+
+One AI model handles planning milestones and reviewing their implementation, while another handles implementation itself.
+
+- Implementer. Build the agreed change, run the checks, and hand over a local report with the node to inspect.
+- Designer/reviewer. Define what the user should be able to see or do. At review, verify that outcome and explain what passes or needs fixing.
+- When a milestone passes review, add a short entry explaining what shipped and why in the [project history](ROADMAP.md#project-history). Commit when requested.
