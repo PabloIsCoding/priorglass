@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–7 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
+Milestones 1–8 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
 
 ## Project history
 
@@ -13,6 +13,7 @@ Milestones 1–7 are complete. Build the [local gallery](#6-validate-the-visuali
 | 5 · Relationships | Curves, surfaces, and slices show how a calculation inside a larger model responds to its inputs. Each sampled curve uses one joint parameter draw. A separate predictive layer shows how individual outcomes can vary. |
 | 6 · Tutorial gallery | Five reports from four official PyMC examples checked coverage beyond our own fixtures. They exposed a missing endpoint in a discrete prior, which we fixed, and a missing relationship plot for the original regression’s unnamed predictor. |
 | 7 · Groups, regression, and time | The radon inspector links county sample sizes, effects, and floor comparisons. The original regression shows prior and posterior lines for its unnamed predictor. Time paths and dated observations preserve the order of the volatility and coal series, including gaps in the coal record. |
+| 8 · Graph layout | Dagre places variables in dependency order and routes long arrows between rows. The radon graph opens with all four previous crossings removed, so readers can follow the county effects into the likelihood before dragging a node. |
 
 ## 1. Export one model end to end
 
@@ -136,3 +137,29 @@ The five gallery reports build from the installed wheel. The review findings bel
 The four follow-up cases passed review. A deterministic containing fixed arrays and an unsupported operation left array entries behind when expression inspection failed. Python reused a discarded expression node’s object ID for a scalar parameter in a later likelihood. For `mu = a + b*c` with a saved draw of `a=1, b=2, c=3`, the report displayed a predictor from 8 to 19 and a mean rising from 17 to 39.
 
 **Regression check.** The exporter records fixed arrays only after an expression is successfully inspected. The scalar-only likelihood shows its formula without a predictor plot. A paired test checks that a real fixed array still produces the expected line from the same saved draws. The original tutorial regression exercises that behavior in the gallery.
+
+## 8. Reduce crossings in the default graph layout
+
+Open the radon report and follow `mu_a` and `sigma_a` into `alpha`, then `alpha` into `y_like`. Both branches should be clear before the first drag. With the previous directed `breadthfirst` layout at 1280 × 900 in offline Chromium, the two arrows into `alpha` each crossed both `county_idx → y_like` and `floor_idx → y_like`. The coal report had three crossing edge pairs. The two linear regression reports and stochastic volatility had zero.
+
+**Design.** Keep Cytoscape.js and evaluate Dagre as the first candidate for top-to-bottom layered layout. It assigns nodes to ranks and reorders nodes within ranks to reduce crossings. Supply the actual node dimensions and a stable input order. Check the routes drawn by Cytoscape, especially where an edge spans several ranks. If node placement alone leaves an arrow running behind another variable, use the layout’s bend points where needed and verify the route when a node moves. Bundle any new browser asset with its version and license so reports remain self-contained. [Dagre layout documentation](https://github.com/dagrejs/dagre/wiki)
+
+**Acceptance checks**
+
+- In the regenerated radon report, eliminate all four crossings with zero node overlaps or arrows passing through unrelated nodes. Compare the other four gallery reports against the baseline above. Count intersecting edge pairs on their displayed paths, excluding shared endpoints. Record before and after counts and flag any increase.
+- On a synthetic graph with a long dependency and a disconnected component, verify that every variable is visible after **Fit** and that arrows point to their original targets. Reopen the same report to check that the arrangement is repeatable.
+- From an installed wheel, open the gallery offline. Drag a node, select it, open and close its inspector, and use **Fit**. The arrows should follow the node and its new position should persist through those interactions. Hand off the local radon report for visual review.
+
+**Implementation results**
+
+The report uses Dagre 3.1.1 for placement and takes its bend points for arrows that span several ranks. When a node is dragged, its incident arrows reconnect directly. Fit adjusts the viewport around the current positions.
+
+| Gallery report | Breadth-first crossings | Dagre crossings |
+| --- | ---: | ---: |
+| Multilevel radon regression | 4 | 0 |
+| Coal mine disasters | 3 | 3 |
+| Linear regression | 0 | 0 |
+| Linear regression with a named predictor | 0 | 0 |
+| Stochastic volatility | 0 | 0 |
+
+Offline Chromium verified zero node overlaps and zero arrows passing through unrelated nodes in radon. The installed-wheel checks also verified repeatable placement, a routed long dependency, and Fit after dragging on a synthetic model with a disconnected variable. On the local radon report, dragging `alpha` moved its arrows and the new position persisted after opening the inspector and using Fit.

@@ -1,5 +1,6 @@
 """Run explicitly with Playwright after generating the full gallery."""
 
+from itertools import combinations, pairwise
 from pathlib import Path
 from shutil import copytree
 
@@ -7,6 +8,71 @@ import numpy as np
 from playwright.sync_api import expect, sync_playwright
 
 GALLERY = Path(__file__).resolve().parents[1] / "reports" / "gallery"
+
+
+def segments_intersect(a, b, c, d):
+    def side(start, end, point):
+        x, y = start
+        return (end[0] - x) * (point[1] - y) - (end[1] - y) * (point[0] - x)
+
+    def straddles(start, end, first, second):
+        left, right = sorted((side(start, end, first), side(start, end, second)))
+        return left <= 1e-7 and right >= -1e-7
+
+    return (
+        straddles(a, b, c, d)
+        and straddles(c, d, a, b)
+        and all(
+            max(min(p, q), min(r, s)) <= min(max(p, q), max(r, s)) + 1e-7
+            for p, q, r, s in zip(a, b, c, d, strict=True)
+        )
+    )
+
+
+def graph_geometry(page):
+    edges, nodes = page.locator("#graph").evaluate("""element => {
+      const graph = element._cyreg.cy;
+      const xy = point => [point.x, point.y];
+      return [
+        graph.edges().map(edge => {
+          const points = [edge.sourceEndpoint(), ...(edge.segmentPoints() ?? []),
+                          edge.targetEndpoint()];
+          if (edge.controlPoints()?.length || points.some(point => !point)) {
+            throw new Error("Expected a visible straight or segmented edge");
+          }
+          return [edge.source().id(), edge.target().id(), points.map(xy)];
+        }),
+        graph.nodes().map(node =>
+          [node.id(), node.boundingBox({includeLabels: false, includeOverlays: false})]),
+      ];
+    }""")
+    crossings = sum(
+        any(segments_intersect(a, b, c, d) for a, b in pairwise(first) for c, d in pairwise(second))
+        for (u, v, first), (w, z, second) in combinations(edges, 2)
+        if len({u, v, w, z}) == 4
+    )
+    overlaps = [
+        (a, b)
+        for (a, first), (b, second) in combinations(nodes, 2)
+        if all(
+            first[f"{axis}1"] < second[f"{axis}2"] and second[f"{axis}1"] < first[f"{axis}2"]
+            for axis in "xy"
+        )
+    ]
+    obstructed = []
+    for source, target, points in edges:
+        for node, box in nodes:
+            if node in (source, target):
+                continue
+            x1, x2, y1, y2 = (box[key] for key in ("x1", "x2", "y1", "y2"))
+            corners = [(x1, y1), (x1, y2), (x2, y2), (x2, y1), (x1, y1)]
+            if any(
+                segments_intersect(a, b, c, d)
+                for a, b in pairwise(points)
+                for c, d in pairwise(corners)
+            ):
+                obstructed.append((source, target, node))
+    return crossings, overlaps, obstructed
 
 
 def select_variable(page, name):
@@ -174,6 +240,7 @@ def test_moved_gallery_offline(tmp_path):
         "Coal mine disasters": inspect_disasters,
         "Stochastic volatility": inspect_volatility,
     }
+    crossing_limits = {"Coal mine disasters": 3}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
@@ -192,6 +259,12 @@ def test_moved_gallery_offline(tmp_path):
             page.get_by_role("link", name=title, exact=True).click()
             reports.add(page.url)
             expect(page.locator("#graph canvas").first).to_be_visible()
+            crossings, overlaps, obstructed = graph_geometry(page)
+            print(f"{title} has {crossings} crossing edge pairs")
+            assert crossings <= crossing_limits.get(title, 0), title
+            assert not overlaps, (title, overlaps)
+            if title == "Multilevel radon regression":
+                assert not obstructed, obstructed
             inspect(page)
             page.go_back()
         assert set(requests) == reports | {index}

@@ -78,12 +78,14 @@ def export_html(
     payload = json.dumps(description, allow_nan=False).replace("<", "\\u003c")
     template = Template(_ASSETS.joinpath("report.html").read_text(encoding="utf-8"))
     bundle = "plotly-strict.min.js" if surfaces else "plotly-cartesian.min.js"
-    chart_bundle = _ASSETS.joinpath("vendor", bundle).read_text(encoding="utf-8")
+    vendor = _ASSETS.joinpath("vendor")
     report = template.substitute(
-        plotly_license=_ASSETS.joinpath("vendor/plotly.LICENSE").read_text(encoding="utf-8"),
+        plotly_license=vendor.joinpath("plotly.LICENSE").read_text(encoding="utf-8"),
+        dagre_license=vendor.joinpath("dagre.LICENSE").read_text(encoding="utf-8"),
         payload=payload,
-        cytoscape=_ASSETS.joinpath("vendor/cytoscape.min.js").read_text(encoding="utf-8"),
-        plotly=chart_bundle,
+        cytoscape=vendor.joinpath("cytoscape.min.js").read_text(encoding="utf-8"),
+        dagre=vendor.joinpath("dagre.min.js").read_text(encoding="utf-8"),
+        plotly=vendor.joinpath(bundle).read_text(encoding="utf-8"),
         styles=_ASSETS.joinpath("report.css").read_text(encoding="utf-8"),
         equations=_ASSETS.joinpath("equations.js").read_text(encoding="utf-8"),
         views=_ASSETS.joinpath("views.js").read_text(encoding="utf-8"),

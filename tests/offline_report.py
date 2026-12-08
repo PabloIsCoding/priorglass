@@ -17,6 +17,82 @@ def open_variable(page, name):
     return page.get_by_role("dialog", name=name, exact=True)
 
 
+def test_offline_layered_layout(tmp_path):
+    with pm.Model() as model:
+        root = pm.Normal("root")
+        middle = pm.Deterministic("middle", root * 2)
+        end = pm.Deterministic("end", middle + root)
+        pm.Normal("outcome", mu=end, observed=[0.0, 1.0])
+        pm.Normal("disconnected")
+
+    report = export_html(model, tmp_path / "layout.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+        page.goto(report.as_uri())
+        graph = page.locator("#graph")
+        snapshot = """el => {
+          const cy = el._cyreg.cy;
+          return {
+            positions: Object.fromEntries(cy.nodes().map(n => [n.data("label"), n.position()])),
+            edges: cy.edges().map(e => [e.source().data("label"), e.target().data("label"),
+                                       e.style("target-arrow-shape")]),
+          };
+        }"""
+        initial = graph.evaluate(snapshot)
+        assert {tuple(edge) for edge in initial["edges"]} == {
+            ("root", "middle", "triangle"),
+            ("root", "end", "triangle"),
+            ("middle", "end", "triangle"),
+            ("end", "outcome", "triangle"),
+        }
+        assert all(
+            initial["positions"][a]["y"] < initial["positions"][b]["y"]
+            for a, b, _ in initial["edges"]
+        )
+        page.reload()
+        assert graph.evaluate(snapshot) == initial
+
+        edge = """el => {
+          const edge = el._cyreg.cy.edges().filter(e =>
+            e.source().data("label") === "root" && e.target().data("label") === "end")[0];
+          return { source: edge.sourceEndpoint(), target: edge.targetEndpoint(),
+                   bends: edge.segmentPoints() ?? [] };
+        }"""
+        routed = graph.evaluate(edge)
+        assert routed["bends"]
+        end_position = graph.evaluate(
+            """el => el._cyreg.cy.nodes()
+               .filter(n => n.data("label") === "end")[0].renderedPosition()"""
+        )
+        bounds = graph.bounding_box()
+        x, y = bounds["x"] + end_position["x"], bounds["y"] + end_position["y"]
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 75, y, steps=8)
+        page.mouse.up()
+        moved = graph.evaluate(snapshot)
+        assert moved["positions"]["end"]["x"] > initial["positions"]["end"]["x"]
+        rerouted = graph.evaluate(edge)
+        assert rerouted["target"] != routed["target"]
+        assert not rerouted["bends"]
+        graph.click(position={"x": end_position["x"] + 75, "y": end_position["y"]})
+        inspector = page.get_by_role("dialog", name="end", exact=True)
+        expect(inspector).to_be_visible()
+        inspector.get_by_role("button", name="Close", exact=True).click()
+        page.get_by_role("button", name="Zoom in").click()
+        page.get_by_role("button", name="Fit graph").click()
+        assert graph.evaluate(snapshot) == moved
+        assert graph.evaluate("""el => {
+          const cy = el._cyreg.cy;
+          return cy.nodes().every(node => {
+            const box = node.renderedBoundingBox({includeLabels: false, includeOverlays: false});
+            return box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
+          });
+        }""")
+        browser.close()
+
+
 def test_offline_review_views(tmp_path):
     with pm.Model(coords={"county": ["north", "south"]}) as model:
         county = pm.Data("county_idx", [0, 0, 1])

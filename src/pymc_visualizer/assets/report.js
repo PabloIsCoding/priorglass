@@ -394,6 +394,49 @@ variableFilter.addEventListener("input", () => {
   document.getElementById("no-matches").hidden = anyMatches;
 });
 
+function layoutGraph(graph) {
+  const layout = new dagre.graphlib.Graph()
+    .setGraph({ rankdir: "TB", nodesep: 36, ranksep: 72 })
+    .setDefaultEdgeLabel(() => ({}));
+  // Use exported order for deterministic tie breaks and actual rendered node dimensions.
+  for (const node of graph.nodes()) {
+    layout.setNode(node.id(), { width: node.outerWidth(), height: node.outerHeight() });
+  }
+  for (const { source, target } of model.edges) layout.setEdge(source, target);
+  dagre.layout(layout);
+
+  graph.batch(() => {
+    graph.nodes().positions(node => layout.node(node.id()));
+    for (const edge of graph.edges()) {
+      const source = layout.node(edge.data("source"));
+      const target = layout.node(edge.data("target"));
+      const { points } = layout.edge(edge.data("source"), edge.data("target"));
+      const dx = target.x - source.x;
+      const dy = target.y - source.y;
+      const length = Math.hypot(dx, dy);
+      if (points.length <= 3 || !length) continue;
+
+      // Cytoscape takes bend points as a fraction along the centerline and a signed offset.
+      const weights = [];
+      const distances = [];
+      for (const point of points.slice(1, -1)) {
+        const x = point.x - source.x;
+        const y = point.y - source.y;
+        weights.push((x * dx + y * dy) / (length * length));
+        distances.push((y * dx - x * dy) / length);
+      }
+      edge.style({
+        "curve-style": "segments", "edge-distances": "node-position",
+        "segment-weights": weights.join(" "), "segment-distances": distances.join(" "),
+      });
+    }
+  });
+  graph.on("drag", "node", event => {
+    // The automatic route belongs to the initial layout. Let the dragged edge follow its node.
+    event.target.connectedEdges().removeStyle();
+  });
+}
+
 function buildGraph() {
   graphElement.tabIndex = 0;
   const graph = cytoscape({
@@ -404,7 +447,7 @@ function buildGraph() {
       })),
       ...model.edges.map(edge => ({ data: edge })),
     ],
-    layout: { name: "breadthfirst", directed: true, padding: 48, spacingFactor: 1.35 },
+    layout: { name: "preset", fit: false },
     minZoom: 0.01,
     maxZoom: 2.5,
     boxSelectionEnabled: false,
@@ -421,12 +464,14 @@ function buildGraph() {
       }},
     ],
   });
+  layoutGraph(graph);
   graph.on("tap", "node", event => showNode(nodes.get(event.target.id()), graphElement));
   function fitGraph() {
     graph.resize();
     graph.fit(undefined, Math.min(60, graph.width() * 0.16, graph.height() * 0.2));
   }
   document.getElementById("fit").addEventListener("click", fitGraph);
+  fitGraph();
   new ResizeObserver(fitGraph).observe(graphElement);
   for (const [id, factor] of [["zoom-in", 1.2], ["zoom-out", 1 / 1.2]]) {
     document.getElementById(id).addEventListener("click", () => graph.zoom({
