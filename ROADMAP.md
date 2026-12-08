@@ -52,7 +52,7 @@ Use native MathML. The required notation fits the browser’s built-in math layo
 
 ## 5. Explore functions inside a model
 
-Click `mu` in the one-predictor regression report and open **Relationship** to see how its value changes with `x`. Each faint line uses one joint draw of the intercept and slope. Switch between prior and posterior with the same axis ranges. In the two-feature example the axes are `length` and `width`, and the height is `mu`. In a logit model, inspecting the linear predictor shows log-odds and inspecting the inverse link shows probability.
+Click `mu` in the one-predictor regression report and open **Relationship** to see how its value changes with `x`. Each faint line uses one joint draw of the intercept and slope. The outcome axis fits the selected layers. Use **Shared across layers** to switch between prior and posterior with the same axis ranges. In the two-feature example the axes are `length` and `width`, and the height is `mu`. In a logit model, inspecting the linear predictor shows log-odds and inspecting the inverse link shows probability.
 
 ### Find the local calculation
 

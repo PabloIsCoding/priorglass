@@ -91,16 +91,28 @@ def inspect_radon(page):
     y.get_by_text("Open relationship plot", exact=True).click()
     plot = y.locator(".relationship-plot")
     expect(plot.locator(".scatterlayer")).to_be_visible()
+    posterior_range = plot.evaluate("el => el.layout.yaxis.range")
+    assert -1 < posterior_range[0] < 0 and 1 < posterior_range[1] < 2
     a = plot.evaluate("el => el.data[0].y")
     selector = y.get_by_role("combobox", name="county_idx")
     expect(selector).to_have_value("1")
     selector.select_option(label="Aitkin")
     assert plot.evaluate("el => el.data[0].y") != a
-    y.get_by_role("combobox", name="Predictive outcomes").select_option(
-        label="Posterior predictive"
-    )
+    assert plot.evaluate("el => el.layout.yaxis.range") == posterior_range
+    source = y.get_by_role("combobox", name="Function source")
+    source.select_option(label="Prior functions")
+    prior_range = plot.evaluate("el => el.layout.yaxis.range")
+    assert prior_range[0] < -20 and prior_range[1] > 20
+    source.select_option(label="Posterior functions")
+    assert plot.evaluate("el => el.layout.yaxis.range") == posterior_range
+    prediction = y.get_by_role("combobox", name="Predictive outcomes")
+    prediction.select_option(label="Posterior predictive")
     expect(y.get_by_role("status")).to_contain_text("Predictive outcomes · 80 of 200 draws")
     assert plot.evaluate("el => el.data.at(-1).error_y.array.length") == 14
+    predictive_range = plot.evaluate("el => el.layout.yaxis.range")
+    assert -2 < predictive_range[0] < -1 and 2 < predictive_range[1] < 3
+    prediction.select_option(label="Hidden")
+    assert plot.evaluate("el => el.layout.yaxis.range") == posterior_range
 
 
 def inspect_disasters(page):

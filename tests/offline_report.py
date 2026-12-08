@@ -296,6 +296,9 @@ def test_offline_relationship_plots(tmp_path):
                 inspector.get_by_role("combobox", name="group_index").select_option(label="south")
                 assert first == 0.5
                 assert plot.evaluate("el => el.data[0].y[40]") > first
+                inspector.get_by_role("combobox", name="Outcome scale").select_option(
+                    label="Shared across layers"
+                )
                 ranges = plot.evaluate("el => [el.layout.xaxis.range, el.layout.yaxis.range]")
                 inspector.get_by_role("combobox", name="Function source").select_option(
                     label="Prior functions"

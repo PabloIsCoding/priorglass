@@ -140,6 +140,9 @@ function mountRelationship(panel, target, entry, relationship) {
     ? drawSelector(controls, "Observed points", ["Hidden", "Shown"])
     : null;
   if (observations && !sourceKeys.length && !predictiveKeys.length) observations.selectedIndex = 1;
+  const scale = sourceKeys.length + predictiveKeys.length + Number(Boolean(observations)) > 1
+    ? drawSelector(controls, "Outcome scale", ["Selected layers", "Shared across layers"])
+    : null;
   const expand = append(controls, "button", "Expand plot");
   expand.type = "button";
   expand.setAttribute("aria-expanded", "false");
@@ -160,12 +163,6 @@ function mountRelationship(panel, target, entry, relationship) {
   status.setAttribute("role", "status");
   const plot = append(panel, "div", undefined, "plot relationship-plot");
   plot.setAttribute("aria-label", "Relationship plot for " + target);
-  const range = plotRange([
-    ...Object.values(sources).map(data => data.values),
-    ...Object.values(entry.predictive ?? {}).map(layer =>
-      layer.rows.map(row => [row.lower, row.value, row.upper])),
-    ...(entry.observed_points ?? []).map(points => points.y),
-  ].flat(Infinity));
   let generation = 0;
   let currentSource;
 
@@ -189,6 +186,18 @@ function mountRelationship(panel, target, entry, relationship) {
     currentSource = sourceKey;
     const name = functionLabels[sourceKey];
     const values = functions?.values.map(sample => sample[groupIndex]) ?? [];
+    const predictive = entry.predictive?.[predictiveKeys[(prediction?.selectedIndex ?? 0) - 1]];
+    const observed = observations?.selectedIndex === 1 ? entry.observed_points : [];
+    const shared = scale?.selectedIndex === 1;
+    const functionLayers = shared ? Object.values(sources) : [functions];
+    const predictiveLayers = shared ? Object.values(entry.predictive ?? {}) : [predictive];
+    const observationLayers = shared ? entry.observed_points ?? [] : observed;
+    // Keep comparisons across groups, slices, and draws on the same scale within each layer.
+    const range = plotRange([
+      ...functionLayers.map(layer => layer?.values),
+      ...predictiveLayers.map(layer => layer?.rows.map(row => [row.lower, row.value, row.upper])),
+      ...observationLayers.map(points => points.y),
+    ].flat(Infinity));
     const traces = surface
       ? values.length ? [{
         type: "surface", x: first.values, y: second.values,
@@ -203,14 +212,13 @@ function mountRelationship(panel, target, entry, relationship) {
         marker: { color: colors.Deterministic },
         opacity: values.length === 1 ? 1 : 0.38, connectgaps: false, name, showlegend: false,
       }));
-    const predictive = entry.predictive?.[predictiveKeys[(prediction?.selectedIndex ?? 0) - 1]];
     let predictiveLine;
     if (predictive) {
       predictiveLine = predictiveTrace(predictive, groupIndex, surface,
         !surface && second ? sliceValues[sliceIndex] : undefined);
       if (predictiveLine) traces.push(predictiveLine);
     }
-    const points = observations?.selectedIndex === 1 ? entry.observed_points[groupIndex] : null;
+    const points = observed[groupIndex];
     if (points?.x.length) {
       traces.push({
         x: points.x, y: points.y, type: "scatter", mode: "markers",
