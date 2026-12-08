@@ -32,6 +32,39 @@ def assert_graph_fits(graph):
     }""")
 
 
+def test_offline_preview_labels_keep_dimensions_and_distinguish_close_ticks(tmp_path):
+    with pm.Model(coords={"county": ["A", "B", "C"], "feature": ["x", "y"]}) as model:
+        pm.Normal("coef", mu=[0.0, 2.0], dims=("county", "feature"))
+        pm.Normal("concentrated", mu=1000.0, sigma=0.01)
+        county = pm.Data("planned_county", [0, 0, 1])
+        alpha = pm.Normal("alpha", dims="county")
+        pm.Deterministic("planned_mean", alpha[county])
+
+    report = export_html(model, tmp_path / "previews.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(
+            offline=True, locale="en-US", viewport={"width": 1280, "height": 900}
+        )
+        page.add_init_script("""(() => {
+          window.previewLabels = new Set();
+          const fillText = CanvasRenderingContext2D.prototype.fillText;
+          CanvasRenderingContext2D.prototype.fillText = function (text, ...args) {
+            if (this.canvas.classList.contains("graph-previews")) window.previewLabels.add(text);
+            return fillText.call(this, text, ...args);
+          };
+        })();""")
+        page.goto(report.as_uri())
+        expect(page.locator(".graph-previews")).to_be_visible()
+        labels = page.evaluate("Array.from(window.previewLabels)")
+        assert "county × 3 · feature × 2" in labels
+        assert "feature=x (1 of 2)" in labels
+        assert "Rows per group" in labels
+        assert "999.9742" in labels
+        assert "1,000.026" in labels
+        browser.close()
+
+
 def test_offline_layered_layout(tmp_path):
     with pm.Model() as model:
         root = pm.Normal("root")
@@ -46,6 +79,14 @@ def test_offline_layered_layout(tmp_path):
         page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
         page.goto(report.as_uri())
         graph = page.locator("#graph")
+        previews = graph.locator(".graph-previews")
+        expect(previews).to_be_visible()
+        assert previews.evaluate("""canvas => {
+          const ctx = canvas.getContext("2d");
+          return ctx.getImageData(0, 0, canvas.width, canvas.height).data.some(
+            (value, i) => i % 4 === 3 && value > 0
+          );
+        }""")
         snapshot = """el => {
           const cy = el._cyreg.cy;
           return {
@@ -55,6 +96,11 @@ def test_offline_layered_layout(tmp_path):
           };
         }"""
         initial = graph.evaluate(snapshot)
+        graph.evaluate("el => { el._cyreg.cy.zoom(0.5); }")
+        expect(previews).to_be_hidden()
+        page.get_by_role("button", name="Fit graph").click()
+        expect(previews).to_be_visible()
+        assert graph.evaluate(snapshot) == initial
         assert {tuple(edge) for edge in initial["edges"]} == {
             ("root", "middle", "triangle"),
             ("root", "end", "triangle"),

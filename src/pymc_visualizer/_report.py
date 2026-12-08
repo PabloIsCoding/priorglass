@@ -12,6 +12,7 @@ from pymc import Model
 from ._draws import describe_draws, describe_forests
 from ._layout import describe_layout
 from ._model import describe_model
+from ._previews import describe_previews
 from ._relationships import describe_relationships
 from ._views import describe_switch_views
 
@@ -45,7 +46,6 @@ def export_html(
     """
     constants = {}
     description = describe_model(model, max_values, constants)
-    description["layout"] = describe_layout(description)
     describe_switch_views(
         model, description["nodes"], constants, include_observed_points and max_values > 0
     )
@@ -66,6 +66,8 @@ def export_html(
     describe_forests(description["nodes"], draws, idata, functions.get("group_summaries", {}))
     if functions:
         description["relationships"] = functions
+    describe_previews(description)
+    description["layout"] = describe_layout(description)
     predictive_plots = {
         target["plot"]
         for targets in functions.get("targets", {}).values()
@@ -92,6 +94,7 @@ def export_html(
         views=_ASSETS.joinpath("views.js").read_text(encoding="utf-8"),
         relationships=_ASSETS.joinpath("relationships.js").read_text(encoding="utf-8"),
         graph=_ASSETS.joinpath("graph.js").read_text(encoding="utf-8"),
+        previews=_ASSETS.joinpath("previews.js").read_text(encoding="utf-8"),
         script=_ASSETS.joinpath("report.js").read_text(encoding="utf-8"),
     )
     output = Path(path)

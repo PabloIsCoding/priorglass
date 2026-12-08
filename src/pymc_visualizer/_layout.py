@@ -38,5 +38,8 @@ def describe_layout(description):
         return {"positions": {}, "routes": []}
     context = Context()
     context.eval(_layout_script())
-    graph = {"nodes": [{"id": n["id"], "name": n["name"]} for n in nodes], "edges": edges}
+    graph = {
+        "nodes": [{"id": n["id"], "name": n["name"], "card": n.get("card")} for n in nodes],
+        "edges": edges,
+    }
     return json.loads(context.get("selectGraphLayout")(json.dumps(graph)))

@@ -680,6 +680,9 @@ def test_export_unsampled_regression(tmp_path):
     assert nodes["beta"]["chart"]["kind"] == "density"
     assert "preview" not in nodes["y"]
     assert "preview" not in nodes["x"]
+    assert nodes["mu"]["card"]["lines"] == ["alpha + beta * x", "row × 3"]
+    assert nodes["beta"]["card"]["source"] == "Model prior · density"
+    assert nodes["y"]["card"]["source"] == "Observed · n=3"
     data_summary = nodes["x"]["summary"]
     assert data_summary["stats"] == {
         "count": 3,
@@ -733,6 +736,7 @@ def test_export_handles_literal_labels_and_unsupported_formulas(tmp_path):
     data = payload(report)
     nodes = {node["name"]: node for node in data["nodes"]}
     assert nodes[unusual]["summary"] is None
+    assert nodes[unusual]["card"]["kind"] is None
     assert nodes["a:b"]["id"] != nodes["a&b"]["id"]
     assert nodes["a:b"]["formula"] is None
     assert len(data["edges"]) == 2
@@ -862,6 +866,9 @@ def test_root_distributions_before_and_after_fitting(tmp_path):
     nodes = {node["name"]: node for node in plain["nodes"]}
     assert fitted["nodes"] == plain["nodes"]
     assert fitted["draws"][nodes["beta"]["id"]]["prior"]["total"] == 3
+    assert nodes["beta"]["card"]["source"] == "Shared prior · density"
+    assert nodes["binary"]["card"]["source"] == "Model prior · mass"
+    assert nodes["binary"]["card"]["lines"][-1] == "feature=length (1 of 2)"
     normal = nodes["beta"]["chart"]
     assert normal == nodes["scalar"]["chart"]
     assert normal["kind"] == "density"

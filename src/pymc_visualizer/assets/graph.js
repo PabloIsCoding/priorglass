@@ -7,7 +7,8 @@ const graphStyle = [
   { selector: "node", style: {
     "font-size": graphFontSize, "font-weight": 600,
     "text-valign": "center", "text-halign": "center", "text-wrap": "ellipsis",
-    width: "data(width)", height: 42, shape: "round-rectangle",
+    width: "data(width)", height: "data(height)", shape: "round-rectangle",
+    "text-margin-y": "data(labelOffset)", "border-width": 1.5,
     "text-max-width": "data(labelWidth)",
   }},
   { selector: "edge", style: {
@@ -16,12 +17,22 @@ const graphStyle = [
   }},
 ];
 
+function cardHeight(preview) {
+  if (!preview) return 42;
+  const textHeight = 24 + 12 * preview.lines.length;
+  if (preview.kind === "forest" || preview.kind === "counts") return textHeight + 62;
+  return textHeight + (preview.kind ? 44 : 4);
+}
+
 function graphElements(nodes, edges, positions = {}) {
   return [
     ...nodes.map(node => {
-      const width = Math.max(136, Math.min(256, Array.from(node.name).length * 9 + 18));
+      const minWidth = node.card ? 152 : 136;
+      const width = Math.max(minWidth, Math.min(256, Array.from(node.name).length * 9 + 18));
+      const height = cardHeight(node.card);
       return {
-        data: { id: node.id, label: node.name, width, labelWidth: width - 16 },
+        data: { id: node.id, label: node.name, width, height, labelWidth: width - 16,
+          labelOffset: node.card ? 12 - height / 2 : 0 },
         position: positions[node.id],
       };
     }),

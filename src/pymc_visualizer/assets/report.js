@@ -406,6 +406,10 @@ const variableItems = model.nodes.map(node => {
   button.type = "button";
   swatch(button, node.role);
   append(button, "span", node.name);
+  const preview = node.card;
+  if (preview) {
+    button.setAttribute("aria-description", [...preview.lines, preview.source].filter(Boolean).join(". "));
+  }
   button.addEventListener("click", () => {
     variablePanel.hidePopover();
     showNode(node, variableToggle);
@@ -441,12 +445,13 @@ function buildGraph() {
     style: [
       ...graphStyle,
       { selector: "node", style: {
-        label: "data(label)", color: "#fff",
-        "background-color": "data(color)", "text-outline-width": 0,
+        label: "data(label)", color: "data(color)", "border-color": "data(color)",
+        "background-color": "#fff", "text-outline-width": 0,
       }},
     ],
   });
   applyGraphRoutes(graph, routes);
+  attachGraphPreviews(graph, graphElement, model, nodes);
   graph.on("drag", "node", event => {
     // The exported route belongs to the initial layout. Let the dragged edge follow its node.
     event.target.connectedEdges().removeStyle();

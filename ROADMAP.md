@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–10 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
+Milestones 1–11 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes five reports based on official PyMC models.
 
 ## Project history
 
@@ -16,6 +16,7 @@ Milestones 1–10 are complete. Build the [local gallery](#6-validate-the-visual
 | 8 · Graph layout | Dagre places variables in dependency order and routes long arrows between rows. The radon graph opens with all four previous crossings removed, so readers can follow the county effects into the likelihood before dragging a node. |
 | 9 · Layout selection | The exporter scores candidate arrow paths and embeds the chosen layout in the report. In the coal model, this removes all three crossings so readers can trace both arrows from each input. The other four gallery reports retain zero crossings. |
 | 10 · Posterior forest plots | Grouped coefficients open with medians and 94% HDIs from the full supplied posterior. In the radon report, readers can compare county intercepts on one scale and select a county to inspect its draws. |
+| 11 · Graph previews | Readers can see priors, dimensions, and observed data directly on graph nodes. In radon, the graph shows how the four county intercepts share a conditional prior and how their posterior intervals differ after fitting. Large graphs draw previews as visible nodes become legible. |
 
 ## 1. Export one model end to end
 
@@ -197,3 +198,19 @@ Compute each interval in Python from the supplied posterior across chains before
 - Open the installed-wheel radon report offline. Verify that the forest plot is visible when opening `alpha`, each county has its own row, and selections stay in sync with the histogram and likelihood relationship.
 - Compare the exported endpoints and medians with the supplied posterior for skewed synthetic draws. Change `max_draws` and verify that the forest plot values stay the same.
 - Check that a labeled vector with no known group offers a collapsed comparison and that a scalar, a prior-only vector, and an export with draws disabled have no forest plot.
+
+## 11. Preview distributions and model structure on the graph
+
+Open the radon report and follow `mu_a → alpha → y_like` without opening the inspector. See the model priors on the hyperparameters, the conditional Normal and county count on `alpha`, and measured values on `y_like`. On the fitted report, compare the four county intercepts on the same axis using posterior medians and 94% highest-density intervals. Use `county_idx` to see how many homes each county contributes.
+
+- Use the model density or probability mass whenever a fixed marginal is available. Label a shared marginal and identify the displayed coordinate when marginals vary. Include the horizontal plotting range. Scalar priors without a model curve can show a labeled histogram of supplied draws.
+- Show named dimensions with their lengths, and use validated group mappings for group counts. Show a compact conditional distribution or formula where it explains the node. Bound the group previews and use the inspector for larger comparisons, coordinate controls, and relationship plots.
+- Draw static previews using values already exported. Show them when their cards are visible and legible, with one hit target per card and a text summary in the Variables menu. Use the same card geometry for export-time routing and browser rendering. Keep that geometry stable while zooming.
+
+**Acceptance checks**
+
+- Open radon before and after fitting from an installed wheel with the browser offline. Verify curve sources, county counts and posterior intervals against the exported model and draws. Plot labels distinguish model probabilities, counts of observed values, and supplied draws. Honor `max_values=0` and `max_draws=0`.
+- Keep every arrow traceable in the five gallery reports. Verify that Fit, drag, click and keyboard navigation work when previews appear and disappear.
+- Compare startup and panning on the 600-node chain and a wide graph with hundreds of eligible model priors. Previews should add little work at overview zoom. Zooming into a wide graph should draw previews within the viewport.
+
+**Implementation checks.** All five gallery graphs retained zero crossings, overlaps, and arrows through unrelated boxes in offline Chromium. At 1280 × 900, Fit created zero previews for the 600-node chain and for a wide graph with 240 model priors. Zooming into the wide graph created five previews. Compared with the same reports with preview rendering disabled, median pan frames stayed at about 33 ms on the chain and 17 ms on the wide graph. Median startup was 1.85 versus 1.97 seconds on the chain and about 1.0 seconds in both runs on the wide graph. Each condition used three fresh browser runs.

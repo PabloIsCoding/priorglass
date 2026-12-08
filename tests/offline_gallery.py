@@ -176,6 +176,22 @@ def inspect_linear(page, named_predictor):
 
 
 def inspect_radon(page):
+    expect(page.locator(".graph-previews")).to_be_visible()
+    cards = page.evaluate("""() => Object.fromEntries(
+      JSON.parse(document.getElementById("model-data").textContent).nodes.map(
+        node => [node.name, node.card]
+      )
+    )""")
+    assert cards["mu_a"]["source"] == "Model prior · density"
+    assert cards["alpha"]["lines"] == ["Normal(mu_a, sigma_a)", "county × 4 · conditional"]
+    assert cards["alpha"]["source"] == "Posterior · 94% HDI"
+    assert cards["county_idx"]["source"] == "Rows per group"
+    assert cards["y_like"]["source"] == "Observed · n=96"
+    page.get_by_role("button", name="Variables", exact=True).click()
+    expect(page.get_by_role("button", name="alpha", exact=True)).to_have_attribute(
+        "aria-description", "Normal(mu_a, sigma_a). county × 4 · conditional. Posterior · 94% HDI"
+    )
+    page.keyboard.press("Escape")
     groups = select_variable(page, "county_idx")
     expect(groups.locator(".group-counts li")).to_have_text(
         ["Aitkin14", "Anoka24", "Becker30", "Beltrami28"]

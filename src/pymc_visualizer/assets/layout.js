@@ -4,9 +4,9 @@ const nodeGap = 36;
 const rankGap = 72;
 const epsilon = 1e-6;
 
-function dagreCandidate(nodes, edges, ranker) {
+function dagreCandidate(nodes, edges, ranker, ranksep = rankGap) {
   const graph = new dagre.graphlib.Graph()
-    .setGraph({ rankdir: "TB", nodesep: nodeGap, ranksep: rankGap, ranker })
+    .setGraph({ rankdir: "TB", nodesep: nodeGap, ranksep, ranker })
     .setDefaultEdgeLabel(() => ({}));
   for (const [id, size] of nodes) graph.setNode(id, { ...size });
   for (const { source, target } of edges) graph.setEdge(source, target);
@@ -285,8 +285,8 @@ function selectGraphLayout(input) {
   ];
   let best;
   let bestScore;
-  for (const candidate of candidates) {
-    if (!candidate) continue;
+  function consider(candidate) {
+    if (!candidate) return;
     const layout = graphRoutes(edges, candidate);
     const score = graphScore(edges, layout, measureGraph(graph, layout));
     const difference = bestScore && score.findIndex((value, index) => value !== bestScore[index]);
@@ -294,6 +294,11 @@ function selectGraphLayout(input) {
       best = layout;
       bestScore = score;
     }
+  }
+  candidates.forEach(consider);
+  if (bestScore?.[0] === 0 && bestScore[1] > 0) {
+    // At mixed card heights, a steeper route can clear a taller neighboring box.
+    consider(dagreCandidate(sizes, edges, "network-simplex", rankGap + 24));
   }
   if (bestScore?.[0] === 0) return JSON.stringify(best);
 

@@ -2,6 +2,8 @@
 
 Export a PyMC model to one HTML file you can open offline and share. The dependency graph fills the window. Click a node or use the searchable **Variables** menu to open its inspector. Data and observed variables show a histogram and summary statistics. Observed variables also show the likelihood details.
 
+The graph previews model priors, observed values, and small group comparisons directly on the nodes. Named dimensions and short formulas help explain the variables before fitting. Zoom in on a dense graph to reveal previews. Every node opens its inspector for exact values, coordinate selection, and full plots.
+
 ## Usage
 
 ```python
