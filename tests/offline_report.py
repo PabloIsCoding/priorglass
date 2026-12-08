@@ -204,9 +204,10 @@ def test_offline_layout_recovers_from_unusable_candidates(tmp_path, chain_length
 
 
 def test_offline_review_views(tmp_path):
-    with pm.Model(coords={"county": ["north", "south"]}) as model:
+    with pm.Model(coords={"county": ["north", "south"], "feature": ["length", "width"]}) as model:
         county = pm.Data("county_idx", [0, 0, 1])
         alpha = pm.Normal("alpha", dims="county")
+        pm.Normal("coefficient", dims="feature")
         pm.Normal("y", mu=alpha[county], observed=[1.0, 2.0, 3.0])
         x = pm.Data("x", [0.0, 1.0, 2.0])
         pm.Binomial("wins", 10, pm.math.sigmoid(x), observed=[5, 7, 9])
@@ -218,9 +219,9 @@ def test_offline_review_views(tmp_path):
         pm.Poisson("survey", rate[years % 2 == 0], observed=[0, 1, 2])
 
     draws = az.from_dict(
-        posterior={"alpha": [[[1.0, 2.0], [1.5, 2.5]]]},
-        coords={"county": ["north", "south"]},
-        dims={"alpha": ["county"]},
+        posterior={"alpha": [[[1.0, 2.0], [1.5, 2.5]]], "coefficient": [[[0, 1], [1, 2]]]},
+        coords={"county": ["north", "south"], "feature": ["length", "width"]},
+        dims={"alpha": ["county"], "coefficient": ["feature"]},
     )
     report = export_html(model, tmp_path / "review.html", idata=draws, include_observed_points=True)
     with sync_playwright() as playwright:
@@ -237,6 +238,11 @@ def test_offline_review_views(tmp_path):
         page.keyboard.press("Escape")
         inspector = open_variable(page, "alpha")
         expect(inspector.get_by_role("combobox", name="county")).to_have_value("1")
+        expect(inspector.locator(".forest-plot .point")).to_have_count(2)
+        page.keyboard.press("Escape")
+
+        inspector = open_variable(page, "coefficient")
+        expect(inspector.locator(".forest-plot")).to_have_count(0)
         inspector.get_by_text("Open forest plot").click()
         expect(inspector.locator(".forest-plot .point")).to_have_count(2)
         page.keyboard.press("Escape")
@@ -255,6 +261,65 @@ def test_offline_review_views(tmp_path):
         assert ordered.evaluate("el => el.data[0].x") == [2000, 2002, 2004]
         expect(inspector.get_by_text("Missing observations at")).to_have_count(0)
         assert requests == [report.as_uri()]
+        assert not errors, errors
+        browser.close()
+
+
+def test_offline_large_forest_keeps_axis_and_group_in_sync(tmp_path):
+    counties = [f"County {index:02}" for index in range(85)]
+    with pm.Model(coords={"county": counties}) as model:
+        county = pm.Data("county_idx", np.repeat(np.arange(len(counties)), 2))
+        floor = pm.Data("floor", np.tile([0, 1], len(counties)))
+        alpha = pm.Normal("alpha", dims="county")
+        scale = pm.HalfNormal("scale", dims="county")
+        pm.Normal("y", mu=alpha[county] + floor, sigma=scale[county], observed=np.ones(170))
+    samples = np.stack([np.arange(85), np.arange(85) + 1.0])[None, ...]
+    idata = az.from_dict(
+        posterior={"alpha": samples, "scale": samples + 1.0},
+        coords={"county": counties[::-1]},
+        dims={"alpha": ["county"], "scale": ["county"]},
+    )
+    report = export_html(model, tmp_path / "counties.html", idata=idata)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(report.as_uri())
+        alpha = open_variable(page, "alpha")
+        expect(alpha.get_by_role("combobox", name="county")).to_have_value("84")
+        chart = alpha.locator(".forest-plot")
+        expect(chart.locator(".ytick").first).to_have_text("County 00")
+        assert chart.evaluate("el => el.data[1].marker.color.indexOf('#aa4100')") == 0
+        axis_tick = chart.locator(".xtick").first
+        tick_before_scroll = axis_tick.bounding_box()
+        assert tick_before_scroll is not None
+        ticks = chart.locator(".xtick").all_text_contents()
+
+        viewport = alpha.get_by_role("region", name="Forest plot rows")
+        viewport.evaluate("el => { el.scrollTop = el.scrollHeight; }")
+        expect(chart.locator(".ytick").last).to_have_text("County 84")
+        assert chart.locator(".xtick").all_text_contents() == ticks
+        assert axis_tick.bounding_box() == tick_before_scroll
+        point = chart.locator(".point").last.bounding_box()
+        assert point is not None
+        page.mouse.click(point["x"] + point["width"] / 2, point["y"] + point["height"] / 2)
+        expect(alpha.get_by_role("combobox", name="county")).to_have_value("0")
+        page.keyboard.press("Escape")
+
+        scale = open_variable(page, "scale")
+        expect(scale.locator(".forest-plot")).to_be_visible()
+        expect(scale.get_by_role("combobox", name="county")).to_have_value("0")
+        page.keyboard.press("Escape")
+        groups = open_variable(page, "county_idx")
+        expect(groups.get_by_role("button", name="County 84")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        page.keyboard.press("Escape")
+        likelihood = open_variable(page, "y")
+        likelihood.get_by_text("Open relationship plot", exact=True).click()
+        expect(likelihood.get_by_role("combobox", name="county_idx")).to_have_value("84")
         assert not errors, errors
         browser.close()
 
@@ -353,7 +418,14 @@ def test_offline_wheel_report(tmp_path, hierarchical_model, probability_name):
         expect(groups.locator("option")).to_have_text(["north", "<south>"])
         groups.select_option(label="<south>")
         expect(inspector.get_by_role("status")).to_have_text("2 of 2 draws shown")
-        assert inspector.locator(".plot").evaluate("el => Array.from(el.data[0].x)") == [3, 4]
+        histogram = inspector.locator("section").filter(
+            has=page.get_by_role("heading", name="Posterior draws", exact=True)
+        )
+        assert histogram.locator(".plot").evaluate("el => Array.from(el.data[0].x)") == [3, 4]
+        assert inspector.locator(".forest-plot").evaluate("el => el.data[1].marker.color") == [
+            "#005fcc",
+            "#aa4100",
+        ]
         page.keyboard.press("Escape")
         inspector = open_variable(page, "regularizer")
         expect(

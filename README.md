@@ -43,7 +43,9 @@ export_html(model, "fitted_model.html", idata=idata, max_draws=200)
 
 Click a variable to see a histogram of its posterior or prior draws. If both are present, the inspector starts on the posterior and offers a source selector. Array variables have a selector for each dimension. The exporter matches variables by name, shape, and declared dimension names and uses the coordinate labels from the inference result.
 
-Select **Compare prior and posterior** to see both on the same density or probability axis. The comparison uses the model's prior curve when available and prior draws otherwise. Grouped coefficients offer a forest plot of posterior medians and 90% equal-tailed intervals. The group index node shows observation counts by label, and the selected group carries across the coefficient and relationship views. One-dimensional draws with ordered date coordinates offer a time path view with up to 20 retained draws.
+Select **Compare prior and posterior** to see both on the same density or probability axis. The comparison uses the model's prior curve when available and prior draws otherwise.
+
+Grouped coefficients open with a forest plot of posterior medians and 94% highest-density intervals. Select a point to see that group's histogram. The group index node shows observation counts by label, and the selection carries across the coefficient and relationship views. Other labeled one-dimensional parameters may offer **Open forest plot**. The exporter computes each interval from the full supplied posterior, independently of the histogram's draw limit. One-dimensional draws with ordered date coordinates offer a time path view with up to 20 retained draws.
 
 `max_draws` defaults to 500 per variable, group, and coordinate. When a group has more samples, the exporter takes evenly spaced draws across the flattened chains. Use zero to omit draws from the HTML.
 

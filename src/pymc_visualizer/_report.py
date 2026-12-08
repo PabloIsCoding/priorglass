@@ -9,7 +9,7 @@ from string import Template
 from arviz import InferenceData
 from pymc import Model
 
-from ._draws import describe_draws
+from ._draws import describe_draws, describe_forests
 from ._layout import describe_layout
 from ._model import describe_model
 from ._relationships import describe_relationships
@@ -63,6 +63,7 @@ def export_html(
         include_observed_points,
         constants,
     )
+    describe_forests(description["nodes"], draws, idata, functions.get("group_summaries", {}))
     if functions:
         description["relationships"] = functions
     predictive_plots = {

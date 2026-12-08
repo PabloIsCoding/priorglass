@@ -100,11 +100,15 @@ def test_binomial_probability_overlay_uses_aligned_trial_counts(tmp_path):
     assert "observed_points" not in latent
 
 
-def test_group_summaries_do_not_require_a_relationship_axis(tmp_path):
-    with pm.Model(coords={"county": ["north", "south", "west"]}) as model:
+@pytest.mark.parametrize("shared_axis", [True, False])
+def test_group_summaries_discover_indexed_parameters_independently(tmp_path, shared_axis):
+    with pm.Model(
+        coords={"county": ["north", "south", "west"], "other": ["one", "two", "three"]}
+    ) as model:
         county = pm.Data("county_idx", [0, 0, 1])
         alpha = pm.Normal("alpha", dims="county")
-        pm.Normal("y", mu=alpha[county], observed=[1.0, 2.0, 3.0])
+        scale = pm.HalfNormal("scale", dims="county" if shared_axis else "other")
+        pm.Normal("y", mu=alpha[county], sigma=scale[county], observed=[1.0, 2.0, 3.0])
 
     idata = az.from_dict(
         posterior={"alpha": [[[1.0, 2.0, 3.0], [1.5, 2.5, 3.5]]]},
@@ -119,7 +123,9 @@ def test_group_summaries_do_not_require_a_relationship_axis(tmp_path):
         assert relationships["plots"] == {}
         group = relationships["group_summaries"][ids["county_idx"]]
         assert group["labels"] == ["north", "south", "west"]
-        assert group["coefficients"] == [ids["alpha"]]
+        assert group["coefficients"] == (
+            [ids["alpha"], ids["scale"]] if shared_axis else [ids["alpha"]]
+        )
         assert group.get("counts") == ([2, 1, 0] if max_values else None)
         assert description["draws"][ids["alpha"]]["posterior"]["values"][1] == [2.0, 2.5]
 
@@ -227,6 +233,54 @@ def test_inference_draws_keep_coordinates_and_graph(tmp_path):
     assert payload(omitted.read_text(encoding="utf-8")) == plain
     with pytest.raises(ValueError, match="max_draws must be nonnegative"):
         export_html(model, tmp_path / "invalid.html", idata=idata, max_draws=-1)
+
+
+def test_forest_intervals_use_full_posterior_and_follow_model_group_order(tmp_path):
+    with pm.Model(coords={"school": ["A", "B", "C"], "feature": ["age", "income"]}) as model:
+        group = pm.Data("group", [0, 1, 2])
+        effect = pm.Normal("effect", dims="school")
+        pm.Normal("coefficient", dims="feature")
+        pm.Normal("base")
+        pm.Normal("y", mu=effect[group], observed=[0.0, 0.0, 0.0])
+
+    skewed = np.r_[np.arange(19), 100.0]
+    samples = np.stack([skewed + 10, skewed, np.full(20, np.nan)], axis=-1).reshape(2, 10, 3)
+    posterior = xr.Dataset(
+        {
+            "effect": (("chain", "draw", "school"), samples),
+            "coefficient": (("chain", "draw", "feature"), samples[..., :2]),
+            "base": (("chain", "draw"), samples[..., 0]),
+        },
+        coords={"school": ["B", "A", "C"], "feature": ["age", "income"]},
+    )
+    idata = az.InferenceData(posterior=posterior)
+
+    def report(limit, inference=idata):
+        return payload(
+            export_html(
+                model, tmp_path / "forest.html", idata=inference, max_draws=limit
+            ).read_text(encoding="utf-8")
+        )
+
+    thin = report(1)
+    full = report(20)
+    ids = {node["name"]: node["id"] for node in thin["nodes"]}
+    grouped = thin["draws"][ids["effect"]]["posterior"]
+    assert len(grouped["values"][0]) == 1
+    expected = [
+        {"index": 1, "lower": 0.0, "median": 9.5, "upper": 18.0},
+        {"index": 0, "lower": 10.0, "median": 19.5, "upper": 28.0},
+    ]
+    assert grouped["forest"] == {"probability": 0.94, "group": ids["group"], "rows": expected}
+    assert grouped["forest"] == full["draws"][ids["effect"]]["posterior"]["forest"]
+    assert thin["draws"][ids["coefficient"]]["posterior"]["forest"]["group"] is None
+    assert "forest" not in thin["draws"][ids["base"]]["posterior"]
+    assert (
+        "forest"
+        not in report(1, az.InferenceData(prior=posterior))["draws"][ids["effect"]]["prior"]
+    )
+    assert "draws" not in report(0)
+    assert "draws" not in report(20, None)
 
 
 def test_export_unsampled_regression(tmp_path):

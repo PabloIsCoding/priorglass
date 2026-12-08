@@ -773,7 +773,7 @@ def _target_expressions(nodes):
             continue
         family = distribution["family"]
         for param in distribution["parameters"] or ():
-            if param["name"] in _PARAMETERS.get(family, ()) and "tree" in param:
+            if "tree" in param:
                 yield node, param["name"], param["tree"], family
 
 
@@ -890,14 +890,23 @@ def describe_relationships(
     graph = {node["id"]: node for node in nodes}
     plots, targets, cache = {}, {}, {}
     expressions = list(_target_expressions(nodes))
+    plot_expressions = [
+        entry
+        for entry in expressions
+        if entry[1] is None or entry[1] in _PARAMETERS.get(entry[3], ())
+    ]
+    # Keep an established group if another parameter uses its index with incompatible labels.
     group_summaries = _describe_groups(
-        model, graph, (tree for _, _, tree, _ in expressions), max_values > 0
+        model, graph, (tree for _, _, tree, _ in plot_expressions), max_values > 0
+    )
+    group_summaries.update(
+        _describe_groups(model, graph, (tree for _, _, tree, _ in expressions), max_values > 0)
     )
     if overrides is not None and not isinstance(overrides, Mapping):
         raise TypeError("relationships must map targets to their axis and fixed-input overrides")
     overrides = overrides or {}
     pending = set(overrides)
-    for node, param, tree, family in expressions:
+    for node, param, tree, family in plot_expressions:
         key = node["name"] if param is None else (node["name"], param)
         tree, option_key = _root_expression(
             tree, graph, overrides, key if key in overrides else None

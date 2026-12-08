@@ -113,7 +113,7 @@ function showModelChart(node) {
   selectMarginal();
 }
 
-function showDraws(node, groups, groupEntry) {
+function showDraws(node, groups, groupEntry, highlightCoordinate) {
   const sources = Object.keys(groups);
   const titles = { posterior: "Posterior draws", prior: "Prior draws" };
   const panel = section(sources.length > 1 ? "Inference draws" : titles[sources[0]]);
@@ -134,7 +134,7 @@ function showDraws(node, groups, groupEntry) {
   const plot = append(panel, "div", undefined, "plot");
   const selectedLabels = new Map();
 
-  function selectSource() {
+  function selectSource(posteriorIndex = -1) {
     const data = groups[compare?.checked ? "posterior" : sources[source?.selectedIndex ?? 0]];
     if (source) source.parentElement.hidden = Boolean(compare?.checked);
     coordinates.replaceChildren();
@@ -142,20 +142,25 @@ function showDraws(node, groups, groupEntry) {
       const select = drawSelector(coordinates, axis.name, axis.labels);
       const [groupId, group] = groupEntry ?? [];
       const linked = group && data.axes.length === 1;
-      if (linked) select.classList.add("group-coordinate");
-      const current = linked ? group.labels[groupSelection.get(groupId)] : undefined;
-      const previous = axis.labels.indexOf(current ?? selectedLabels.get(axis.name));
+      const current = linked ? group.labels[groupSelection.get(groupId) ?? 0] : undefined;
+      const previous = posteriorIndex >= 0
+        ? posteriorIndex : axis.labels.indexOf(current ?? selectedLabels.get(axis.name));
       if (previous !== -1) select.selectedIndex = previous;
-      selectedLabels.set(axis.name, axis.labels[select.selectedIndex]);
-      select.addEventListener("change", () => {
+      function recordCoordinate(updateGroup) {
         selectedLabels.set(axis.name, axis.labels[select.selectedIndex]);
-        if (linked) {
+        if (linked && updateGroup) {
           const index = group.labels.indexOf(axis.labels[select.selectedIndex]);
-          if (index >= 0) {
-            groupSelection.set(groupId, index);
-            details.querySelector(".forest-plot")?.dispatchEvent(new Event("group-selection"));
-          }
+          if (index >= 0) groupSelection.set(groupId, index);
         }
+        const posteriorAxis = groups.posterior?.axes[0];
+        if (highlightCoordinate && posteriorAxis.name === axis.name) {
+          highlightCoordinate(data === groups.posterior
+            ? select.selectedIndex : posteriorAxis.labels.indexOf(axis.labels[select.selectedIndex]));
+        }
+      }
+      recordCoordinate(posteriorIndex >= 0 || !groupSelection.has(groupId));
+      select.addEventListener("change", () => {
+        recordCoordinate(true);
         selectCoordinate();
       });
       return select;
@@ -209,9 +214,14 @@ function showDraws(node, groups, groupEntry) {
     selectCoordinate();
   }
 
-  source?.addEventListener("change", selectSource);
-  compare?.addEventListener("change", selectSource);
+  source?.addEventListener("change", () => selectSource());
+  compare?.addEventListener("change", () => selectSource());
   selectSource();
+  return index => {
+    if (source) source.selectedIndex = sources.indexOf("posterior");
+    if (compare) compare.checked = false;
+    selectSource(index);
+  };
 }
 
 function showDataSummary(node) {
@@ -302,6 +312,14 @@ function showNode(node, trigger) {
   role.textContent = labels[node.role];
   role.style.color = colors[node.role];
   const groups = model.relationships?.group_summaries ?? {};
+  const draws = model.draws?.[node.id];
+  const forest = draws?.posterior?.forest;
+  let selectPosteriorCoordinate, highlightCoordinate;
+  const onForestSelect = index => selectPosteriorCoordinate(index);
+  if (forest?.group != null) {
+    if (!inspector.open) inspector.show();
+    highlightCoordinate = showForest(node, draws.posterior, onForestSelect);
+  }
   const ownGroup = groups[node.id];
   if (ownGroup?.counts) showGroupCounts(node.id, ownGroup);
   const dataPlot = !ownGroup?.counts && (node.role === "Observed" || node.role === "Data")
@@ -330,13 +348,14 @@ function showNode(node, trigger) {
   for (const entry of model.relationships?.targets[node.id] ?? []) {
     showRelationship(node, entry, model.relationships);
   }
-  const draws = model.draws?.[node.id];
   if (draws) {
-    const groupEntry = Object.entries(groups).find(([, group]) =>
-      group?.coefficients.includes(node.id));
-    if (groupEntry) showForest(node, draws.posterior, ...groupEntry);
+    const groupEntry = forest?.group != null ? [forest.group, groups[forest.group]]
+      : Object.entries(groups).find(([, group]) => group?.coefficients.includes(node.id));
     showPaths(node, draws);
-    showDraws(node, draws, groupEntry);
+    if (forest?.group === null) {
+      highlightCoordinate = showForest(node, draws.posterior, onForestSelect);
+    }
+    selectPosteriorCoordinate = showDraws(node, draws, groupEntry, highlightCoordinate);
   }
   inspector.scrollTop = 0;
 }

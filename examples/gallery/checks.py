@@ -1,6 +1,7 @@
 """Compare the exported report with inputs and draws from the gallery models."""
 
 import numpy as np
+from arviz import hdi
 
 
 def observed_summary(node, observed):
@@ -126,6 +127,13 @@ def check_report(key, payload, observations, idata, limit):
         assert nodes["alpha"]["shape"] == [posterior.sizes["county"]]
         draw_histogram(draws("alpha", "posterior"), posterior["alpha"], limit, "county")
         draw_histogram(draws("alpha", "prior"), idata.prior["alpha"], limit, "county")
+        forest = draws("alpha", "posterior")["forest"]
+        assert forest["group"] == node_id("county_idx") and forest["probability"] == 0.94
+        assert [row["index"] for row in forest["rows"]] == list(range(posterior.sizes["county"]))
+        for row in forest["rows"]:
+            samples = posterior["alpha"].isel(county=row["index"]).values.ravel()
+            np.testing.assert_allclose([row["lower"], row["upper"]], hdi(samples, hdi_prob=0.94))
+            np.testing.assert_allclose(row["median"], np.median(samples))
         observed_summary(nodes["y_like"], observations)
         verified(
             "Follow mu_a → alpha → y_like. Select Aitkin and Anoka on alpha to compare "
@@ -141,7 +149,7 @@ def check_report(key, payload, observations, idata, limit):
         assert len(set(groups["counts"])) > 1
         verified(
             "On county_idx, see the number of sampled homes in each county. "
-            "On alpha, open the posterior forest plot and select a county. "
+            "On alpha, select a county in the 94% HDI forest plot. "
             "The same selection carries through to y_like."
         )
         (axis,) = plot["axes"]

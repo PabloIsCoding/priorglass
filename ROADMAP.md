@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–9 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
+Milestones 1–10 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
 
 ## Project history
 
@@ -15,6 +15,7 @@ Milestones 1–9 are complete. Build the [local gallery](#6-validate-the-visuali
 | 7 · Groups, regression, and time | The radon inspector links county sample sizes, effects, and floor comparisons. The original regression shows prior and posterior lines for its unnamed predictor. Time paths and dated observations preserve the order of the volatility and coal series, including gaps in the coal record. |
 | 8 · Graph layout | Dagre places variables in dependency order and routes long arrows between rows. The radon graph opens with all four previous crossings removed, so readers can follow the county effects into the likelihood before dragging a node. |
 | 9 · Layout selection | The exporter scores candidate arrow paths and embeds the chosen layout in the report. In the coal model, this removes all three crossings so readers can trace both arrows from each input. The other four gallery reports retain zero crossings. |
+| 10 · Posterior forest plots | Grouped coefficients open with medians and 94% HDIs from the full supplied posterior. In the radon report, readers can compare county intercepts on one scale and select a county to inspect its draws. |
 
 ## 1. Export one model end to end
 
@@ -182,3 +183,17 @@ Score candidates in this order, using the node dimensions and arrow paths that C
 - From an installed wheel, regenerate the five reports and open them in offline Chromium at 1280 × 900. Coal must improve from three crossing pairs to zero. Verify all eight arrows are individually traceable, all six labels are readable at the default zoom, and the other four reports retain zero crossings.
 - Check a synthetic model with the same dependencies and different variable names. Compare the selected geometry with the paths actually drawn, including a case with a bent edge. Repeat the export and check that positions and routes agree.
 - Drag a node, inspect it, and use **Fit**. Verify that arrows still follow the node and Fit preserves the edit. Hand off the local coal report with the before-and-after crossing counts.
+
+## 10. Compare posterior intervals across coordinates
+
+Open `alpha` in the radon report to see a forest plot of county intercepts on one axis. Each row shows the posterior median and a 94% highest-density interval (HDI). Select a point to inspect that county's posterior histogram. The county selector also highlights its row and carries the selection to the group and relationship views.
+
+Open the forest plot by default when the model uses a validated group index and the posterior coordinates match the group labels. Offer it in a collapsed section for other one-dimensional posterior variables with distinct coordinate labels, except for dimensions used by observed variables. Keep time paths ahead of the optional comparison for dated coordinates.
+
+Compute each interval in Python from the supplied posterior across chains before thinning the draws used for histograms. Use one contiguous interval per coordinate. Show the comparison when at least two coordinates each have two or more usable draws. Export before fitting or with `max_draws=0` to see the model without posterior summaries.
+
+**Acceptance checks**
+
+- Open the installed-wheel radon report offline. Verify that the forest plot is visible when opening `alpha`, each county has its own row, and selections stay in sync with the histogram and likelihood relationship.
+- Compare the exported endpoints and medians with the supplied posterior for skewed synthetic draws. Change `max_draws` and verify that the forest plot values stay the same.
+- Check that a labeled vector with no known group offers a collapsed comparison and that a scalar, a prior-only vector, and an export with draws disabled have no forest plot.

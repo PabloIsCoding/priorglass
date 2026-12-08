@@ -185,24 +185,28 @@ def inspect_radon(page):
     alpha = select_variable(page, "alpha")
     county = alpha.get_by_role("combobox", name="county", exact=True)
     expect(county).to_have_value("2")
-    alpha.get_by_text("Open forest plot").click()
     forest = alpha.locator(".forest-plot")
     expect(forest.locator(".point")).to_have_count(4)
     expected = forest.evaluate("""el => {
       const report = JSON.parse(document.getElementById("model-data").textContent);
-      return report.draws[report.nodes.find(node => node.name === "alpha").id].posterior.values;
+      const { id } = report.nodes.find(node => node.name === "alpha");
+      return report.draws[id].posterior.forest.rows;
     }""")
-    lower, median, upper = np.quantile(expected, [0.05, 0.5, 0.95], axis=1)
-    np.testing.assert_allclose(forest.evaluate("el => el.data[0].x"), median)
-    np.testing.assert_allclose(forest.evaluate("el => el.data[0].error_x.array"), upper - median)
+    expect(alpha.get_by_text("Medians and 94% HDI", exact=False)).to_be_visible()
     np.testing.assert_allclose(
-        forest.evaluate("el => el.data[0].error_x.arrayminus"), median - lower
+        forest.evaluate("el => el.data[1].x"), [row["median"] for row in expected]
     )
+    assert forest.evaluate("el => el.data[0].x") == [
+        bound for row in expected for bound in (row["lower"], row["upper"], None)
+    ]
+    source = alpha.get_by_role("combobox", name="Draw source")
+    source.select_option(label="Prior draws")
     point = forest.locator(".point").nth(1)
     point.scroll_into_view_if_needed()
     box = point.bounding_box()
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     expect(county).to_have_value("1")
+    expect(source).to_have_value("0")
     alpha.get_by_role("checkbox", name="Compare prior and posterior").check()
     comparison = alpha.locator(".js-plotly-plot").last
     assert comparison.evaluate("el => el.data.map(trace => trace.name)") == [

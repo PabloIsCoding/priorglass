@@ -3,8 +3,10 @@
 import operator
 
 import numpy as np
-from arviz import InferenceData
+from arviz import InferenceData, hdi
 from xarray import DataArray
+
+_FOREST_PROBABILITY = 0.94
 
 
 def draw_axes(draws, node):
@@ -57,6 +59,14 @@ def select_draws(draws, axes, limit):
     return total, selected.transpose(sample_dim, *axes).values
 
 
+def _numeric_draws(raw):
+    numeric = raw.astype(np.float64, copy=False)
+    valid = np.isfinite(numeric)
+    if raw.dtype.kind in "iu" and raw.itemsize >= 8:
+        valid &= np.abs(numeric) < 2**53
+    return numeric, valid
+
+
 def _draw_payload(draws, node, limit):
     axes = draw_axes(draws, node)
     if axes is None:
@@ -65,11 +75,7 @@ def _draw_payload(draws, node, limit):
     if selection is None:
         return None
     total, samples = selection
-    raw = samples.reshape(samples.shape[0], -1).T
-    numeric = raw.astype(np.float64, copy=False)
-    valid = np.isfinite(numeric)
-    if raw.dtype.kind in "iu" and raw.itemsize >= 8:
-        valid &= np.abs(numeric) < 2**53
+    numeric, valid = _numeric_draws(samples.reshape(samples.shape[0], -1).T)
     if not valid.all():
         numeric = numeric.astype(object)
         numeric[~valid] = None
@@ -106,3 +112,60 @@ def describe_draws(nodes, idata, max_draws):
             if payload is not None:
                 results.setdefault(node["id"], {})[group] = payload
     return results
+
+
+def describe_forests(nodes, draws, idata, group_summaries):
+    """Add coordinate summaries from the full supplied posterior."""
+    dataset = getattr(idata, "posterior", None)
+    if not draws or dataset is None:
+        return
+    observed_dims = {dim for node in nodes if node["role"] == "Observed" for dim in node["dims"]}
+    for node in nodes:
+        posterior = draws.get(node["id"], {}).get("posterior")
+        if not posterior or len(posterior["axes"]) != 1 or posterior["total"] < 2:
+            continue
+        axis = posterior["axes"][0]
+        dim, labels = axis["name"], axis["labels"]
+        positions = {label: index for index, label in enumerate(labels)}
+        if len(positions) != len(labels) or len(labels) < 2:
+            continue
+        group_id = next(
+            (
+                group_id
+                for group_id, group in group_summaries.items()
+                if node["id"] in group["coefficients"]
+                and len(group["labels"]) == len(labels)
+                and set(group["labels"]) == positions.keys()
+            ),
+            None,
+        )
+        samples = dataset[node["name"]]
+        if group_id is None and (dim not in samples.coords or dim in observed_dims):
+            continue
+        order = group_summaries[group_id]["labels"] if group_id is not None else labels
+        rows = []
+        for label in order:
+            index = positions[label]
+            raw = samples.isel({dim: index}).values.reshape(-1)
+            numeric, valid = _numeric_draws(raw)
+            values = numeric[valid]
+            if values.size < 2:
+                continue
+            with np.errstate(over="ignore"):
+                low, high = hdi(values, hdi_prob=_FOREST_PROBABILITY)
+                median = np.median(values)
+            if np.isfinite(median):
+                rows.append(
+                    {
+                        "index": index,
+                        "lower": float(low),
+                        "median": float(median),
+                        "upper": float(high),
+                    }
+                )
+        if len(rows) >= 2:
+            posterior["forest"] = {
+                "probability": _FOREST_PROBABILITY,
+                "group": group_id,
+                "rows": rows,
+            }

@@ -10,7 +10,7 @@ function showGroupCounts(groupId, group) {
     const item = append(list, "li");
     const button = append(item, "button", label);
     button.type = "button";
-    button.setAttribute("aria-pressed", String(groupSelection.get(groupId) === index));
+    button.setAttribute("aria-pressed", String((groupSelection.get(groupId) ?? 0) === index));
     append(item, "span", group.counts[index].toLocaleString());
     button.addEventListener("click", () => {
       groupSelection.set(groupId, index);
@@ -20,75 +20,86 @@ function showGroupCounts(groupId, group) {
   });
 }
 
-function quantile(sorted, probability) {
-  const position = (sorted.length - 1) * probability;
-  const index = Math.floor(position);
-  const fraction = position - index;
-  return sorted[index] * (1 - fraction) + sorted[Math.ceil(position)] * fraction;
-}
+function showForest(node, posterior, selectCoordinate) {
+  const { probability, group, rows } = posterior.forest;
+  const interval = Math.round(probability * 100) + "% HDI";
+  const { name, labels } = posterior.axes[0];
+  const panel = section(group === null ? "Posterior by " + name : "Posterior by group");
+  const rowHeight = 25;
+  const visibleRows = Math.min(rows.length, 11);
+  let selected = -1;
+  let chart;
 
-function showForest(node, posterior, groupId, group) {
-  if (posterior?.axes.length !== 1) return;
-  const labels = posterior.axes[0].labels;
-  const rows = group.labels.flatMap((label, position) => {
-    const index = labels.indexOf(label);
-    const values = posterior.values[index]?.filter(Number.isFinite).sort((a, b) => a - b);
-    if (!values?.length) return [];
-    const [lower, median, upper] = [0.05, 0.5, 0.95].map(p => quantile(values, p));
-    return [{ label, position, lower, median, upper }];
-  });
-  if (!rows.length) return;
-  const panel = section("Posterior by group");
-  const fold = append(panel, "details");
-  append(fold, "summary", "Open forest plot");
-  fold.addEventListener("toggle", () => {
-    if (!fold.open || fold.querySelector(".plot")) return;
-    append(fold, "p", "Medians and 90% equal-tailed intervals from retained posterior draws.", "muted");
-    const viewport = append(fold, "div", undefined, "forest-viewport");
-    const chart = append(viewport, "div", undefined, "plot forest-plot");
-    chart.style.height = Math.max(220, rows.length * 25 + 55) + "px";
-    function render() {
-      Plotly.react(chart, [{
-        type: "scatter", mode: "markers",
-        x: rows.map(row => row.median),
-        y: rows.map(row => row.position),
-        customdata: rows.map(row => plotLabel(row.label)),
-        hovertemplate: "%{customdata}<br>Median %{x:.3g}<extra></extra>",
-        marker: { size: 7, color: rows.map(row =>
-          groupSelection.get(groupId) === row.position ? colors.Observed : colors.Free) },
-        error_x: {
-          type: "data", symmetric: false,
-          array: rows.map(row => row.upper - row.median),
-          arrayminus: rows.map(row => row.median - row.lower),
-        },
-      }], {
-        margin: { t: 10, r: 15, l: 15, b: 45 },
-        xaxis: { title: { text: plotLabel(node.name) }, automargin: true },
-        yaxis: {
-          tickvals: rows.map(row => row.position), ticktext: rows.map(row => plotLabel(row.label)),
-          autorange: "reversed", automargin: true, fixedrange: true,
-        },
-      }, chartConfig);
-    }
-    chart.addEventListener("group-selection", render);
+  function markerColors() {
+    return rows.map(row => row.index === selected ? colors.Observed : colors[node.role]);
+  }
+
+  function render() {
+    Plotly.react(chart, [{
+      type: "scatter", mode: "lines",
+      x: rows.flatMap(row => [row.lower, row.upper, null]),
+      y: rows.flatMap((_, index) => [index, index, null]),
+      line: { color: colors[node.role], width: 2 },
+      hoverinfo: "skip",
+    }, {
+      type: "scatter", mode: "markers",
+      x: rows.map(row => row.median),
+      y: rows.map((_, index) => index),
+      customdata: rows.map(row => [plotLabel(labels[row.index]), row.lower, row.upper]),
+      hovertemplate: "%{customdata[0]}<br>Median %{x:.3g}<br>" + interval
+        + " [%{customdata[1]:.3g}, %{customdata[2]:.3g}]<extra></extra>",
+      marker: { size: 8, color: markerColors() },
+    }], {
+      showlegend: false,
+      margin: { t: 10, r: 15, l: 15, b: 45 },
+      xaxis: { title: { text: plotLabel(node.name) }, automargin: true, fixedrange: true },
+      yaxis: {
+        tickvals: rows.map((_, index) => index),
+        ticktext: rows.map(row => plotLabel(labels[row.index])),
+        range: [visibleRows - 0.5, -0.5], automargin: true, fixedrange: true,
+      },
+    }, chartConfig);
+  }
+
+  function open(parent) {
+    append(parent, "p", "Medians and " + interval + " from the full supplied posterior.", "muted");
+    const viewport = append(parent, "div", undefined, "forest-viewport");
+    chart = append(viewport, "div", undefined, "plot forest-plot");
+    const height = Math.max(220, visibleRows * rowHeight + 55);
+    chart.style.height = height + "px";
     render();
+    if (rows.length > visibleRows) {
+      viewport.style.height = height + "px";
+      viewport.setAttribute("role", "region");
+      viewport.setAttribute("aria-label", "Forest plot rows");
+      viewport.tabIndex = 0;
+      const spacer = append(viewport, "div");
+      spacer.style.height = (rows.length - visibleRows) * rowHeight + "px";
+      viewport.addEventListener("scroll", () => {
+        const first = viewport.scrollTop / rowHeight;
+        Plotly.relayout(chart, { "yaxis.range": [first + visibleRows - 0.5, first - 0.5] });
+      });
+    }
     chart.on("plotly_click", event => {
-      const position = event.points[0]?.y;
-      if (position === undefined) return;
-      const selector = details.querySelector(".group-coordinate");
-      if (selector) {
-        const index = Array.from(selector.options).findIndex(option =>
-          option.textContent === group.labels[position]);
-        if (index >= 0) {
-          selector.selectedIndex = index;
-          selector.dispatchEvent(new Event("change"));
-          return;
-        }
-      }
-      groupSelection.set(groupId, position);
-      render();
+      const row = rows[event.points[0]?.y];
+      if (row) selectCoordinate(row.index);
     });
-  });
+  }
+
+  if (group === null) {
+    const fold = append(panel, "details");
+    append(fold, "summary", "Open forest plot");
+    fold.addEventListener("toggle", () => {
+      if (fold.open && !chart) open(fold);
+    });
+  } else {
+    open(panel);
+  }
+  return index => {
+    if (selected === index) return;
+    selected = index;
+    if (chart) Plotly.restyle(chart, { "marker.color": [markerColors()] }, [1]);
+  };
 }
 
 function showPaths(node, groups) {
