@@ -80,6 +80,9 @@ function mathExpression(tree, names, minPrecedence = 0) {
     const value = mathLiteral(tree.text);
     return tree.text.startsWith("-") && minPrecedence >= 4 ? mathFence([value]) : value;
   }
+  if (op === "array_shape") {
+    return mathElement("mtext", ["fixed array (shape " + tree.shape.join(" × ") + ")"]);
+  }
   const render = (part, precedence = 0) => mathExpression(part, names, precedence);
   const args = tree.args;
   if (Object.hasOwn(mathInfix, op)) {

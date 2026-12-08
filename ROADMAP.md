@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–5 are implemented. The relationship inspector evaluates supported PyTensor expressions over predictor grids.
+Milestones 1–6 are implemented. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
 
 ## 1. Export one model end to end
 
@@ -69,3 +69,31 @@ For `y ~ Normal(μ(x), σ)`, the regression lines show uncertainty in `μ(x)`. A
 **Acceptance.** Produce offline example HTML for scalar linear, two-feature linear and grouped logistic regressions. Include a regression embedded in a larger graph, an inline likelihood parameter, and a fixed nonlinear function with no draws. Use known, deliberately correlated coefficient tuples to check the plotted numbers, including a plane corner and a probability-scale slice. Test permuted feature coordinates, missing draws, invalid domains and both export limits. In Chromium exercise source, draw and group selection, expansion, and the WebGL fallback. Record report size and load time for 2D-only and 3D exports. Each milestone’s handoff should link a local example report and name the nodes to open.
 
 The installed-wheel Chromium check measured 1,836,598 bytes and 1,089 ms for its 2D curve fixture, and 5,614,614 bytes and 2,718 ms for its surface fixture.
+
+## 6. Validate the visualizer against official PyMC models
+
+Build a local gallery that answers “What can I see when I export a model from the PyMC docs?” Open `reports/gallery/index.html` to choose a model, read which nodes to inspect, and see which checks passed or exposed a limitation. Each entry opens an ordinary standalone report with the graph filling the window.
+
+### First four models
+
+| Model to reproduce | What to inspect and verify |
+| --- | --- |
+| **Linear regression.** Use the hand-written PyMC model in “Estimating the model”, including its inline Normal mean and NumPy predictor. [PyMC GLM tutorial](https://www.pymc.io/projects/docs/en/v5.23.0/learn/core_notebooks/GLM_linear.html#estimating-the-model) | Open `slope` for its Normal prior and posterior draws, then `y` for the observed histogram and summary. Record what the exporter can recover about the inline mean. The source has no named `x` node. Include a second, explicitly labeled adaptation that changes only the predictor to `pm.Data("x", …)`. At two grid positions, compare a displayed line with the intercept and slope from the same saved draw. |
+| **Multilevel radon regression.** Use the varying-intercept, common-slope model with the county and floor inputs. [PyMC multilevel primer](https://www.pymc.io/projects/examples/en/stable/generalized_linear_models/multilevel_modeling.html) | Follow `mu_a → alpha → y_like`. Inspect two county coordinates on `alpha`. On `y_like`, switch county and compare the expected log-radon values at basement and first floor with that draw’s county intercept and common slope. Enable predictive outcomes and check one interval against the replicated observations for the matching row. |
+| **Coal mine disasters.** Use the discrete switchpoint model, including its missing annual counts. [PyMC introductory overview](https://www.pymc.io/projects/docs/en/v5.16.1/learn/core_notebooks/pymc_overview.html) | Open `switchpoint` for its prior mass over integer years. Trace `early_rate` and `late_rate` to the Poisson likelihood through PyMC’s imputation graph. Locate the observed counts and check their summary against the unmasked years. Inspect how the report explains the switch expression and distinguishes observed from imputed values. |
+| **Stochastic volatility.** Use the Gaussian random walk with a Student-t likelihood on returns. [PyMC stochastic volatility example](https://www.pymc.io/projects/examples/en/stable/time_series/stochastic_volatility.html) | Follow `step_size → volatility → returns` and `nu → returns`. Open two time coordinates on `volatility` and compare their draw summaries with the saved samples. Inspect the returns histogram and likelihood. Time indexes the latent walk. A regression curve over dates would misrepresent this model. |
+
+### Reproduction and gallery output
+
+- Keep small, attributable model builders under `examples/gallery/`. Record the upstream notebook section and tag or commit, the origin of the observations, and any changes beside each entry. Preserve the priors, likelihood, named variables, and model operations that the example exercises. Report a gap against the source form even if an adaptation displays more.
+- Use the tutorial's seeded data generator where available. For radon and returns, use a small reproducible subset of the upstream observations where redistribution permits, or a clearly labeled seeded synthetic replacement with the same dimensions and indexing. Preserve the mask in the disasters case. Record subset and preprocessing rules so the numerical checks can reconstruct the inputs.
+- Document one command to rebuild the complete gallery locally from a clean checkout and one way to rerun a single entry. Keep generated HTML under the ignored `reports/gallery/` directory. Use relative report links so the directory can be moved and opened from disk. Identify any one-time data download separately from rebuilding with local inputs.
+- Produce one report per model form. Include real prior and posterior draws together for the two regression examples, with matched posterior predictive draws for radon. Prior draws suffice for the random walk and the model alone suffices for the switchpoint check. Label the actual draw groups on the index. Record seeds and sampling settings. Keep the small deterministic fixtures used by automated tests separate from gallery fits.
+
+### Acceptance and handoff
+
+1. Generate the complete gallery using the installed wheel. Rebuild one entry independently. Move the gallery to an empty directory, open the index in offline Chromium, follow every report link, select the listed nodes, and exercise the applicable coordinate, source, and relationship controls. Verify the browser loads only local files.
+2. Check the exported edges, distribution families, and dimensions against the model builders. Compute the numerical expectations above directly from input arrays and retained draw coordinates. Check at least one observation summary, regression line, county comparison, predictive interval, and time-coordinate draw histogram.
+3. Mark each check **verified**, **unsupported**, or **failed** on the index. For a limitation, name the affected node and what the reader will see. For a failure, include the reproduction. An unsupported operation can pass its fallback check when the inspector identifies the limitation and the rest of the graph works. A crash, incorrect value, misleading plot, or broken report link blocks completion. Add a focused regression test for each such fix. Deliver the local index link and summarize remaining coverage gaps for the next milestone.
+
+The gallery exposed a missing lower endpoint in the DiscreteUniform prior plot. The exporter now evaluates the mass over a grid built from the inclusive bounds. The linear regression equation displays the shape of the fixed NumPy predictor. The named predictor version supplies the relationship plot. The index records remaining expression gaps in the coal model's switch and reconstruction and the stochastic volatility parameterization.

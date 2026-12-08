@@ -1,0 +1,69 @@
+"""Source references and data provenance for the gallery index."""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import partial
+
+import models
+
+
+@dataclass(frozen=True)
+class Entry:
+    title: str
+    build: Callable
+    source: str
+    citation: str
+    data: str
+
+
+LINEAR_URL = (
+    "https://www.pymc.io/projects/docs/en/v5.23.0/learn/core_notebooks/"
+    "GLM_linear.html#estimating-the-model"
+)
+LINEAR_CITATION = "PyMC v5.23.0 · GLM: Linear regression · Estimating the model · Thomas Wiecki"
+LINEAR_DATA = "The tutorial's 200 simulated observations (seed 8927, normal noise SD 0.5)."
+
+ENTRIES = {
+    "linear-regression": Entry(
+        "Linear regression",
+        models.linear_regression,
+        LINEAR_URL,
+        LINEAR_CITATION,
+        LINEAR_DATA + " Uses the original NumPy predictor.",
+    ),
+    "linear-regression-data": Entry(
+        "Linear regression with a named predictor",
+        partial(models.linear_regression, named_predictor=True),
+        LINEAR_URL,
+        LINEAR_CITATION,
+        LINEAR_DATA + " Adaptation using pm.Data for x.",
+    ),
+    "radon": Entry(
+        "Multilevel radon regression",
+        models.radon,
+        "https://www.pymc.io/projects/examples/en/stable/generalized_linear_models/"
+        "multilevel_modeling.html",
+        "PyMC Examples 2026.02.0 · Multilevel Modeling · Varying intercepts",
+        "Synthetic log-radon (seed 8927), with 12 basement and 12 first-floor measurements "
+        "in each of four counties. County intercepts are 0.3, 0.8, 1.25, and 1.7. "
+        "The simulated floor effect is −0.6 and the normal noise SD is 0.4.",
+    ),
+    "coal-disasters": Entry(
+        "Coal mine disasters",
+        models.coal_disasters,
+        "https://www.pymc.io/projects/docs/en/v5.16.1/learn/core_notebooks/"
+        "pymc_overview.html#case-study-2-coal-mining-disasters",
+        "PyMC v5.16.1 · Introductory Overview · Coal mining disasters",
+        "Jarrett’s UK annual counts from the tutorial (1851–1961). "
+        "A NumPy mask preserves the two missing years.",
+    ),
+    "stochastic-volatility": Entry(
+        "Stochastic volatility",
+        models.stochastic_volatility,
+        "https://www.pymc.io/projects/examples/en/stable/time_series/stochastic_volatility.html",
+        "PyMC Examples 2026.02.0 · Stochastic Volatility · Build Model",
+        "28 synthetic daily returns (seed 8927) starting May 5, 2008. "
+        "A normal random walk with step SD 0.08 sets the log scale of Student-t noise "
+        "with 8 degrees of freedom and baseline scale 0.01.",
+    ),
+}

@@ -77,6 +77,19 @@ export_html(
 
 Give a range for each data axis when using `max_values=0`. Set `include_predictive=True` to embed locations for matching predictor rows and offer a **Predictive outcomes** overlay for Normal and Bernoulli likelihoods. The exporter checks data used by the likelihood against `idata.constant_data`. A fixed parameter must match its value in the saved draws used for the overlay. The overlay shows 90% intervals for Normal outcomes and the fraction of replicated ones for Bernoulli outcomes.
 
+### Gallery of PyMC examples
+
+After `uv sync --locked`, build the gallery and open `reports/gallery/index.html`. The inputs are bundled with the example builders. The index lists the tutorial sources, nodes to inspect, and results of the numerical checks.
+
+```sh
+uv run python examples/gallery/build.py
+uv run python examples/gallery/build.py radon
+```
+
+The second command regenerates just the radon report and updates its index entry. The reports use short, seeded runs to verify the visualizations. You can move the gallery directory and open it offline.
+
+With the locked development dependencies, use `PYTENSOR_FLAGS=cxx=,mode=NUMBA` to build the gallery on systems without Python C headers.
+
 ## Development
 
 Use Python 3.12 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/). Run these commands from the repository root.
@@ -105,3 +118,11 @@ uv run --isolated --no-project --with dist/*.whl --with pytest \
 ```
 
 Package sources live in `src/pymc_visualizer/` and tests in `tests/`. See the [contributor guidance](AGENTS.md) for conventions.
+
+To check the gallery with the installed wheel and offline Chromium, run these after building the wheel and installing Chromium as above.
+
+```sh
+uv run --isolated --no-project --with dist/*.whl python examples/gallery/build.py
+uv run --isolated --no-project --with dist/*.whl --with pytest \
+  --with-requirements tests/browser-requirements.txt python -I -m pytest tests/offline_gallery.py
+```

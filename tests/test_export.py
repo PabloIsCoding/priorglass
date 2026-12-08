@@ -213,6 +213,39 @@ def test_observation_used_as_predictor_and_name_ending_in_underscores(tmp_path):
     }
 
 
+def test_large_array_shape_preserves_likelihood_expression(tmp_path):
+    with pm.Model() as model:
+        x = pm.Data("x", np.linspace(0, 1, 200))
+        intercept = pm.Normal("intercept")
+        slope = pm.Normal("slope")
+        predictor = np.linspace(1_000, 2_000, 200)
+        pm.Normal("y", mu=intercept + slope * predictor, observed=np.zeros(200))
+        pm.Deterministic("adjusted", x + predictor)
+
+    report = export_html(model, tmp_path / "arrays.html")
+    data = payload(report.read_text(encoding="utf-8"))
+    nodes = {node["name"]: node for node in data["nodes"]}
+    mean = nodes["y"]["distribution"]["parameters"][0]
+    assert mean["expression"] == "intercept + slope * fixed array (shape 200)"
+    assert mean["tree"]["args"][1]["args"][1] == {"op": "array_shape", "shape": [200]}
+    targets = data["relationships"]["targets"]
+    assert nodes["y"]["id"] not in targets
+    (adjusted,) = targets[nodes["adjusted"]["id"]]
+    assert "fixed array" in adjusted["note"]
+
+
+def test_discrete_uniform_prior_includes_both_bounds(tmp_path):
+    with pm.Model() as model:
+        pm.DiscreteUniform("year", lower=1851, upper=1961)
+        pm.DiscreteUniform("singleton", lower=4, upper=4)
+    report = export_html(model, tmp_path / "discrete-uniform.html")
+    year, singleton = payload(report.read_text())["nodes"]
+    assert year["chart"]["kind"] == "mass"
+    np.testing.assert_array_equal(year["chart"]["x"], np.arange(1851, 1962))
+    np.testing.assert_allclose(year["chart"]["y"], 1 / 111)
+    assert singleton["chart"] == {"kind": "mass", "x": [4], "y": [1.0]}
+
+
 def test_root_distributions_before_and_after_fitting(tmp_path):
     with pm.Model(coords={"feature": ["length", "width"]}) as model:
         pm.Normal("beta", 0, 1, dims="feature")

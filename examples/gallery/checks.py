@@ -1,0 +1,228 @@
+"""Compare the exported report with inputs and draws from the gallery models."""
+
+import numpy as np
+
+
+def observed_summary(node, observed):
+    assert node["role"] == "Observed"
+    assert node["shape"] == [len(observed)]
+    stats = node["summary"]["stats"]
+    assert stats["count"] == len(observed)
+    assert stats["excluded"] == 0
+    assert sum(node["summary"]["histogram"]["y"]) == len(observed)
+    expected = [
+        observed.mean(),
+        np.median(observed),
+        observed.std(ddof=1),
+        observed.min(),
+        observed.max(),
+    ]
+    np.testing.assert_allclose(
+        [stats[key] for key in ("mean", "median", "std", "min", "max")], expected
+    )
+
+
+def draw_histogram(exported, samples, limit, dimension=None):
+    raw = samples.values
+    series = raw.reshape(-1, raw.shape[-1]).T if dimension else raw.reshape(1, -1)
+    retained = np.linspace(0, series.shape[1] - 1, min(series.shape[1], limit), dtype=int)
+    assert exported["total"] == series.shape[1]
+    expected_axes = (
+        [{"name": dimension, "labels": list(samples[dimension].values)}] if dimension else []
+    )
+    assert exported["axes"] == expected_axes
+    np.testing.assert_array_equal(exported["values"], series[:, retained])
+
+
+def check_report(key, payload, observations, idata, limit):
+    nodes = {node["name"]: node for node in payload["nodes"]}
+    names = {node["id"]: name for name, node in nodes.items()}
+    edges = {(names[edge["source"]], names[edge["target"]]) for edge in payload["edges"]}
+    relationships = payload.get("relationships", {})
+    results = []
+
+    def node_id(name):
+        return nodes[name]["id"]
+
+    def edge_set(expected):
+        assert edges == expected, f"Expected edges {sorted(expected)}. Got {sorted(edges)}."
+
+    def draws(name, source):
+        return payload["draws"][node_id(name)][source]
+
+    def relationship(name):
+        (target,) = relationships["targets"][node_id(name)]
+        return target, relationships["plots"][target["plot"]]
+
+    def verified(message):
+        results.append(("verified", message))
+
+    def parameter_limit(name, parameter, operation):
+        param = next(
+            item for item in nodes[name]["distribution"]["parameters"] if item["name"] == parameter
+        )
+        assert operation.lower() in param["note"].lower()
+        results.append(("unsupported", f"{name}, {parameter}. {param['note']}"))
+
+    if key.startswith("linear-regression"):
+        expected = {(name, "y") for name in ("Intercept", "slope", "sigma")}
+        if key == "linear-regression-data":
+            expected.add(("x", "y"))
+        edge_set(expected)
+        assert nodes["y"]["distribution"]["family"] == "Normal"
+        assert nodes["slope"]["distribution"]["family"] == "Normal"
+        assert nodes["slope"]["dims"] == nodes["y"]["dims"] == []
+        assert nodes["slope"]["chart"]["kind"] == "density"
+        for source in ("prior", "posterior"):
+            draw_histogram(draws("slope", source), getattr(idata, source)["slope"], limit)
+        observed_summary(nodes["y"], observations)
+        verified(
+            "Open slope for the Normal prior and switch between prior and posterior draws. "
+            "Open y for the Normal likelihood, observation histogram, and summary."
+        )
+        if key == "linear-regression":
+            assert "x" not in nodes
+            assert node_id("y") not in relationships.get("targets", {})
+            mean = nodes["y"]["distribution"]["parameters"][0]
+            assert mean["expression"] == (
+                f"Intercept + slope * fixed array (shape {len(observations)})"
+            )
+            verified("On y, the mean formula includes the fixed NumPy predictor by shape.")
+            results.append(
+                (
+                    "unsupported",
+                    "A relationship plot needs a named predictor in this model. "
+                    "Open Linear regression with a named predictor to explore the fitted lines.",
+                )
+            )
+        else:
+            assert nodes["x"]["shape"] == [len(observations)]
+            assert nodes["x"]["dims"] == []
+            _, plot = relationship("y")
+            (axis,) = plot["axes"]
+            assert axis["label"] == "x"
+            x = np.asarray(axis["values"])
+            np.testing.assert_allclose(x[[0, -1]], [0, 1])
+            for source, functions in plot["sources"].items():
+                group = getattr(idata, source)
+                expected_endpoints = (
+                    group["Intercept"].isel(chain=0, draw=0).item()
+                    + group["slope"].isel(chain=0, draw=0).item() * x[[0, -1]]
+                )
+                np.testing.assert_allclose(
+                    np.asarray(functions["values"])[0, 0, [0, -1]], expected_endpoints
+                )
+            assert set(plot["sources"]) == {"prior", "posterior"}
+            verified(
+                "On y, open Relationship and switch sources. Both regression lines match "
+                "joint intercept and slope draws at the two endpoints."
+            )
+    elif key == "radon":
+        edge_set(
+            {("mu_a", "alpha"), ("sigma_a", "alpha")}
+            | {(name, "y_like") for name in ("alpha", "beta", "sd_y", "county_idx", "floor_idx")}
+        )
+        assert nodes["alpha"]["distribution"]["family"] == "Normal"
+        assert nodes["y_like"]["distribution"]["family"] == "Normal"
+        assert nodes["y_like"]["dims"] == ["obs_id"]
+        assert nodes["alpha"]["dims"] == ["county"]
+        posterior = idata.posterior
+        assert nodes["alpha"]["shape"] == [posterior.sizes["county"]]
+        draw_histogram(draws("alpha", "posterior"), posterior["alpha"], limit, "county")
+        draw_histogram(draws("alpha", "prior"), idata.prior["alpha"], limit, "county")
+        observed_summary(nodes["y_like"], observations)
+        verified(
+            "Follow mu_a → alpha → y_like. Select Aitkin and Anoka on alpha to compare "
+            "their prior and posterior draws. Open y_like for the observed log-radon."
+        )
+        target, plot = relationship("y_like")
+        counties = list(posterior["county"].values)
+        assert plot["groups"] == {"label": "county_idx", "values": counties}
+        (axis,) = plot["axes"]
+        assert axis == {"label": "floor_idx", "values": [0, 1], "discrete": True}
+        for source, functions in plot["sources"].items():
+            first_draw = getattr(idata, source).isel(chain=0, draw=0)
+            alpha = first_draw["alpha"].values
+            slope = first_draw["beta"].item()
+            np.testing.assert_allclose(
+                functions["values"][0], np.stack([alpha, alpha + slope], axis=1)
+            )
+        assert set(plot["sources"]) == {"prior", "posterior"}
+        outcomes = idata.posterior_predictive["y_like"]
+        observed_settings = idata.constant_data
+        observations = outcomes.sizes["obs_id"]
+        replicated = outcomes.values.reshape(-1, observations)
+        retained = np.linspace(0, len(replicated) - 1, min(len(replicated), limit), dtype=int)
+        layer = target["predictive"]["posterior"]
+        assert layer["retained"] == len(retained)
+        assert len(layer["rows"]) == observations
+        row = layer["rows"][0]
+        assert row["x"] == [observed_settings["floor_idx"].values[0]]
+        assert row["group"] == observed_settings["county_idx"].values[0]
+        np.testing.assert_allclose(
+            [row["lower"], row["value"], row["upper"]],
+            np.quantile(replicated[retained, 0], [0.05, 0.5, 0.95]),
+        )
+        verified(
+            "On y_like, open Relationship and change county_idx. Floor 0 is basement and "
+            "floor 1 is first floor. Enable Posterior predictive to see 90% intervals. "
+            "The group values and first predictive interval match the saved draws."
+        )
+    elif key == "coal-disasters":
+        edge_set(
+            {
+                (name, child)
+                for name in ("early_rate", "late_rate", "switchpoint")
+                for child in ("disasters_observed", "disasters_unobserved")
+            }
+            | {(name, "disasters") for name in ("disasters_observed", "disasters_unobserved")}
+        )
+        chart = nodes["switchpoint"]["chart"]
+        assert nodes["switchpoint"]["distribution"]["family"] == "DiscreteUniform"
+        assert chart["kind"] == "mass"
+        np.testing.assert_array_equal(chart["x"], np.arange(1851, 1962))
+        np.testing.assert_allclose(chart["y"], 1 / 111)
+        measured = nodes["disasters_observed"]
+        missing = nodes["disasters_unobserved"]
+        assert measured["distribution"]["family"] == missing["distribution"]["family"] == "Poisson"
+        assert measured["dims"] == missing["dims"] == nodes["disasters"]["dims"] == []
+        assert missing["role"] == "Free" and missing["shape"] == [2]
+        assert missing["summary"] is None
+        assert nodes["disasters"]["role"] == "Deterministic"
+        assert nodes["disasters"]["shape"] == [111]
+        observed_summary(measured, observations)
+        verified(
+            "Open switchpoint for equal prior mass across 1851–1961. Follow early_rate and "
+            "late_rate to the two Poisson nodes. disasters_observed summarizes the "
+            "109 measured counts. disasters_unobserved is a free variable for the two gaps."
+        )
+        parameter_limit("disasters_observed", "mu", "switch")
+        parameter_limit("disasters_unobserved", "mu", "switch")
+        note = nodes["disasters"]["formula_note"]
+        assert "AdvancedIncSubtensor" in note
+        results.append(("unsupported", f"disasters, reconstruction formula. {note}"))
+    else:
+        edge_set({("step_size", "volatility"), ("nu", "returns"), ("volatility", "returns")})
+        assert nodes["volatility"]["distribution"]["family"] in {"RandomWalk", "GaussianRandomWalk"}
+        assert nodes["returns"]["distribution"]["family"] == "StudentT"
+        assert nodes["volatility"]["dims"] == nodes["returns"]["dims"] == ["time"]
+        assert nodes["volatility"]["shape"] == [len(observations)]
+        draw_histogram(draws("volatility", "prior"), idata.prior["volatility"], limit, "time")
+        observed_summary(nodes["returns"], observations)
+        assert not relationships.get("targets")
+        verified(
+            "Follow step_size → volatility → returns and nu → returns. On volatility, "
+            "select 2008-05-05 and 2008-05-06 to inspect the saved prior draws by time. "
+            "Open returns for the observed histogram and Student-t likelihood."
+        )
+        parameters = nodes["volatility"]["distribution"]["parameters"]
+        assert parameters and all("note" in parameter for parameter in parameters)
+        results.append(
+            (
+                "unsupported",
+                "volatility shows the random walk family and draws. "
+                "The initialization and transition parameters have expression notices.",
+            )
+        )
+        parameter_limit("returns", "sigma", "abs")
+    return results

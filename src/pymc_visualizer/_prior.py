@@ -4,6 +4,7 @@ import numpy as np
 import pymc as pm
 import pytensor
 import pytensor.tensor as pt
+from pymc.distributions.discrete import DiscreteUniformRV
 from pymc.distributions.distribution import DiracDeltaRV, support_point
 from pytensor.graph import ancestors
 from pytensor.graph.utils import MissingInputError
@@ -82,7 +83,12 @@ def _grid(rv):
     if isinstance(rv.owner.op, BernoulliRV):
         x = np.array([0, 1]).reshape((-1,) + (1,) * rv.ndim)
     elif discrete:
-        low, high = _quantiles(rv, np.array([0.0001, 0.9999]), True)
+        if isinstance(rv.owner.op, DiscreteUniformRV):
+            # Use the inclusive support. PyMC's CDF can omit mass at the lower bound.
+            bounds = rv.owner.op.dist_params(rv.owner)
+            low, high = np.broadcast_arrays(*(_compile_probability(bound)() for bound in bounds))
+        else:
+            low, high = _quantiles(rv, np.array([0.0001, 0.9999]), True)
         if np.any(np.abs([low, high]) >= 2**53):
             raise ValueError("Integer coordinates exceed the exact plotting range")
         steps = min(241, int(np.max(high - low)) + 1)

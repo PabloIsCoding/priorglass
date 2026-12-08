@@ -101,9 +101,9 @@ def _expression(var, refs, budget):
     if isinstance(var, TensorConstant):
         if var.data.ndim == 0:
             return _literal(str(var.data.item()))
-        if var.data.size <= 8:
+        if var.data.size <= 8 and all(length <= 8 for length in var.data.shape):
             return _literal(f"array({var.data.tolist()!r})")
-        raise ValueError("Array literal exceeds the 8-entry display limit.")
+        return {"op": "array_shape", "shape": list(var.data.shape)}
     if not var.owner:
         raise ValueError("The expression references an unnamed input.")
     op = var.owner.op
@@ -165,6 +165,9 @@ def expression_text(expr, names, min_precedence=0):
     if op == "literal":
         text = expr["text"]
         return f"({text})" if text.startswith("-") and min_precedence >= 4 else text
+    if op == "array_shape":
+        dimensions = " × ".join(map(str, expr["shape"]))
+        return f"fixed array (shape {dimensions})"
     args = expr["args"]
     if op == "index":
         base, *indices = args

@@ -139,6 +139,8 @@ class _Calculation:
             except (ValueError, SyntaxError) as error:
                 raise _Unavailable("A constant is unavailable for evaluation.") from error
             return lambda values: value
+        if op == "array_shape":
+            raise _Unavailable("This calculation uses a fixed array that cannot vary on a grid.")
         args = tree["args"]
         if op == "matmul":
             left, right = args
