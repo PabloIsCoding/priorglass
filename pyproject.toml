@@ -13,6 +13,7 @@ dependencies = [
     "numpy>=1.26,<2.4", # The resolved Numba uses numpy.trapz.
     "pytensor>=2.31,<3",
     "arviz<1", # PyMC 5.23 imports arviz.concat.
+    "quickjs-ng>=0.18.0.2",
     "xarray",
 ]
 

@@ -394,81 +394,44 @@ variableFilter.addEventListener("input", () => {
   document.getElementById("no-matches").hidden = anyMatches;
 });
 
-function layoutGraph(graph) {
-  const layout = new dagre.graphlib.Graph()
-    .setGraph({ rankdir: "TB", nodesep: 36, ranksep: 72 })
-    .setDefaultEdgeLabel(() => ({}));
-  // Use exported order for deterministic tie breaks and actual rendered node dimensions.
-  for (const node of graph.nodes()) {
-    layout.setNode(node.id(), { width: node.outerWidth(), height: node.outerHeight() });
-  }
-  for (const { source, target } of model.edges) layout.setEdge(source, target);
-  dagre.layout(layout);
-
-  graph.batch(() => {
-    graph.nodes().positions(node => layout.node(node.id()));
-    for (const edge of graph.edges()) {
-      const source = layout.node(edge.data("source"));
-      const target = layout.node(edge.data("target"));
-      const { points } = layout.edge(edge.data("source"), edge.data("target"));
-      const dx = target.x - source.x;
-      const dy = target.y - source.y;
-      const length = Math.hypot(dx, dy);
-      if (points.length <= 3 || !length) continue;
-
-      // Cytoscape takes bend points as a fraction along the centerline and a signed offset.
-      const weights = [];
-      const distances = [];
-      for (const point of points.slice(1, -1)) {
-        const x = point.x - source.x;
-        const y = point.y - source.y;
-        weights.push((x * dx + y * dy) / (length * length));
-        distances.push((y * dx - x * dy) / length);
-      }
-      edge.style({
-        "curve-style": "segments", "edge-distances": "node-position",
-        "segment-weights": weights.join(" "), "segment-distances": distances.join(" "),
-      });
-    }
-  });
-  graph.on("drag", "node", event => {
-    // The automatic route belongs to the initial layout. Let the dragged edge follow its node.
-    event.target.connectedEdges().removeStyle();
-  });
-}
-
 function buildGraph() {
   graphElement.tabIndex = 0;
+  const { positions, routes } = model.layout;
+  const elements = graphElements(model.nodes, model.edges, positions);
+  model.nodes.forEach((node, index) => { elements[index].data.color = colors[node.role]; });
+  const defaultMinZoom = 0.01;
   const graph = cytoscape({
     container: graphElement,
-    elements: [
-      ...model.nodes.map(node => ({
-        data: { id: node.id, label: node.name, color: colors[node.role] },
-      })),
-      ...model.edges.map(edge => ({ data: edge })),
-    ],
+    elements,
     layout: { name: "preset", fit: false },
-    minZoom: 0.01,
-    maxZoom: 2.5,
+    minZoom: defaultMinZoom,
+    maxZoom: graphMaxZoom,
     boxSelectionEnabled: false,
     style: [
+      ...graphStyle,
       { selector: "node", style: {
-        label: "data(label)", color: "#fff", "font-size": 14, "font-weight": 600,
-        "text-valign": "center", "text-halign": "center", "text-wrap": "ellipsis",
-        "text-max-width": 120, width: 136, height: 42, shape: "round-rectangle",
+        label: "data(label)", color: "#fff",
         "background-color": "data(color)", "text-outline-width": 0,
-      }},
-      { selector: "edge", style: {
-        width: 1.7, "curve-style": "bezier", "line-color": "#657d7e",
-        "target-arrow-shape": "triangle", "target-arrow-color": "#657d7e",
       }},
     ],
   });
-  layoutGraph(graph);
+  applyGraphRoutes(graph, routes);
+  graph.on("drag", "node", event => {
+    // The exported route belongs to the initial layout. Let the dragged edge follow its node.
+    event.target.connectedEdges().removeStyle();
+  });
   graph.on("tap", "node", event => showNode(nodes.get(event.target.id()), graphElement));
   function fitGraph() {
     graph.resize();
-    graph.fit(undefined, Math.min(60, graph.width() * 0.16, graph.height() * 0.2));
+    const width = graph.width();
+    const height = graph.height();
+    const padding = graphPadding(width, height);
+    const bounds = graph.elements().boundingBox();
+    const fitZoom = Math.min((width - 2 * padding) / bounds.w, (height - 2 * padding) / bounds.h);
+    if (!Number.isFinite(fitZoom) || fitZoom <= 0) return;
+    // Let Fit reach the full graph even when it needs a lower zoom than usual.
+    graph.minZoom(Math.min(defaultMinZoom, fitZoom));
+    graph.fit(bounds, padding);
   }
   document.getElementById("fit").addEventListener("click", fitGraph);
   fitGraph();

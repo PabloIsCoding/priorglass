@@ -1,6 +1,7 @@
 """Run explicitly with Playwright after generating the full gallery."""
 
 from itertools import combinations, pairwise
+from math import dist
 from pathlib import Path
 from shutil import copytree
 
@@ -10,11 +11,12 @@ from playwright.sync_api import expect, sync_playwright
 GALLERY = Path(__file__).resolve().parents[1] / "reports" / "gallery"
 
 
-def segments_intersect(a, b, c, d):
-    def side(start, end, point):
-        x, y = start
-        return (end[0] - x) * (point[1] - y) - (end[1] - y) * (point[0] - x)
+def side(start, end, point):
+    x, y = start
+    return (end[0] - x) * (point[1] - y) - (end[1] - y) * (point[0] - x)
 
+
+def segments_intersect(a, b, c, d):
     def straddles(start, end, first, second):
         left, right = sorted((side(start, end, first), side(start, end, second)))
         return left <= 1e-7 and right >= -1e-7
@@ -29,6 +31,63 @@ def segments_intersect(a, b, c, d):
     )
 
 
+def point_on_segment(point, a, b):
+    return abs(side(a, b, point)) < 1e-7 and all(
+        min(p, q) - 1e-7 <= coord <= max(p, q) + 1e-7
+        for p, q, coord in zip(a, b, point, strict=True)
+    )
+
+
+def edge_intersections(edges):
+    crossings, coincident = 0, []
+    for (u, v, first), (w, z, second) in combinations(edges, 2):
+        first_ends = {u: first[0], v: first[-1]}
+        second_ends = {w: second[0], z: second[-1]}
+        common = [
+            first_ends[node]
+            for node in first_ends.keys() & second_ends.keys()
+            if dist(first_ends[node], second_ends[node]) < 1e-7
+        ]
+        crosses = False
+        overlaps = []
+        touches = []
+        for a, b in pairwise(first):
+            for c, d in pairwise(second):
+                if not segments_intersect(a, b, c, d):
+                    continue
+                collinear = abs(side(a, b, c)) < 1e-7 and abs(side(a, b, d)) < 1e-7
+                if collinear and any(
+                    min(max(p, q), max(r, s)) - max(min(p, q), min(r, s)) > 1e-7
+                    for p, q, r, s in zip(a, b, c, d, strict=True)
+                ):
+                    overlaps.append((a, b, c, d))
+                    continue
+                touch = next(
+                    (
+                        p
+                        for p in (a, b, c, d)
+                        if point_on_segment(p, a, b) and point_on_segment(p, c, d)
+                    ),
+                    None,
+                )
+                if touch is None:
+                    crosses = True
+                else:
+                    touches.append(touch)
+        if overlaps:
+            coincident.append(((u, v), (w, z)))
+        if crosses or any(
+            all(dist(point, end) >= 1e-7 for end in common)
+            and not any(
+                point_on_segment(point, a, b) and point_on_segment(point, c, d)
+                for a, b, c, d in overlaps
+            )
+            for point in touches
+        ):
+            crossings += 1
+    return crossings, coincident
+
+
 def graph_geometry(page):
     edges, nodes = page.locator("#graph").evaluate("""element => {
       const graph = element._cyreg.cy;
@@ -37,7 +96,8 @@ def graph_geometry(page):
         graph.edges().map(edge => {
           const points = [edge.sourceEndpoint(), ...(edge.segmentPoints() ?? []),
                           edge.targetEndpoint()];
-          if (edge.controlPoints()?.length || points.some(point => !point)) {
+          if (edge.controlPoints()?.length ||
+              points.some(point => !Number.isFinite(point?.x) || !Number.isFinite(point?.y))) {
             throw new Error("Expected a visible straight or segmented edge");
           }
           return [edge.source().id(), edge.target().id(), points.map(xy)];
@@ -46,11 +106,7 @@ def graph_geometry(page):
           [node.id(), node.boundingBox({includeLabels: false, includeOverlays: false})]),
       ];
     }""")
-    crossings = sum(
-        any(segments_intersect(a, b, c, d) for a, b in pairwise(first) for c, d in pairwise(second))
-        for (u, v, first), (w, z, second) in combinations(edges, 2)
-        if len({u, v, w, z}) == 4
-    )
+    crossings, coincident = edge_intersections(edges)
     overlaps = [
         (a, b)
         for (a, first), (b, second) in combinations(nodes, 2)
@@ -72,7 +128,7 @@ def graph_geometry(page):
                 for c, d in pairwise(corners)
             ):
                 obstructed.append((source, target, node))
-    return crossings, overlaps, obstructed
+    return crossings, overlaps, obstructed, coincident
 
 
 def select_variable(page, name):
@@ -199,6 +255,53 @@ def inspect_disasters(page):
     expect(combined.get_by_text("Unsupported operation: AdvancedIncSubtensor.")).to_be_visible()
 
 
+def check_coal_layout(page):
+    graph = page.locator("#graph")
+    assert graph.evaluate("""element => {
+      const cy = element._cyreg.cy;
+      return cy.nodes().length === 6 && cy.edges().length === 8 &&
+        cy.nodes().every(node => cy.renderer().getLabelText(node) === node.data("label") &&
+          parseFloat(node.renderedStyle("font-size")) >= 14);
+    }""")
+    snapshot = """element => {
+      const cy = element._cyreg.cy;
+      const node = cy.nodes().filter(node => node.data("label") === "switchpoint")[0];
+      return {
+        position: node.position(),
+        rendered: node.renderedPosition(),
+        arrows: node.outgoers("edge").map(edge => ({
+          source: edge.sourceEndpoint(), bends: edge.segmentPoints() ?? [],
+          target: edge.target().data("label"),
+        })),
+      };
+    }"""
+    before = graph.evaluate(snapshot)
+    assert all(arrow["bends"] for arrow in before["arrows"])
+    assert {arrow["target"] for arrow in before["arrows"]} == {
+        "disasters_observed",
+        "disasters_unobserved",
+    }
+    x, y = before["rendered"]["x"], before["rendered"]["y"]
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 75, y, steps=8)
+    page.mouse.up()
+    after = graph.evaluate(snapshot)
+    assert after["position"]["x"] > before["position"]["x"]
+    for original, moved in zip(before["arrows"], after["arrows"], strict=True):
+        assert moved["source"] != original["source"]
+        assert moved["target"] == original["target"]
+        assert not moved["bends"]
+    graph.click(position=after["rendered"])
+    inspector = page.get_by_role("dialog", name="switchpoint", exact=True)
+    expect(inspector).to_be_visible()
+    inspector.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_role("button", name="Fit graph").click()
+    fitted = graph.evaluate(snapshot)
+    assert fitted["position"] == after["position"]
+    assert fitted["arrows"] == after["arrows"]
+
+
 def inspect_volatility(page):
     for name in ("step_size", "nu"):
         select_variable(page, name)
@@ -240,7 +343,6 @@ def test_moved_gallery_offline(tmp_path):
         "Coal mine disasters": inspect_disasters,
         "Stochastic volatility": inspect_volatility,
     }
-    crossing_limits = {"Coal mine disasters": 3}
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
@@ -259,12 +361,14 @@ def test_moved_gallery_offline(tmp_path):
             page.get_by_role("link", name=title, exact=True).click()
             reports.add(page.url)
             expect(page.locator("#graph canvas").first).to_be_visible()
-            crossings, overlaps, obstructed = graph_geometry(page)
+            crossings, overlaps, obstructed, coincident = graph_geometry(page)
             print(f"{title} has {crossings} crossing edge pairs")
-            assert crossings <= crossing_limits.get(title, 0), title
+            assert crossings == 0, title
             assert not overlaps, (title, overlaps)
-            if title == "Multilevel radon regression":
-                assert not obstructed, obstructed
+            assert not obstructed, (title, obstructed)
+            assert not coincident, (title, coincident)
+            if title == "Coal mine disasters":
+                check_coal_layout(page)
             inspect(page)
             page.go_back()
         assert set(requests) == reports | {index}

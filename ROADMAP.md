@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–8 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
+Milestones 1–9 are complete. Build the [local gallery](#6-validate-the-visualizer-against-official-pymc-models) to explore five reports based on official PyMC models.
 
 ## Project history
 
@@ -14,6 +14,7 @@ Milestones 1–8 are complete. Build the [local gallery](#6-validate-the-visuali
 | 6 · Tutorial gallery | Five reports from four official PyMC examples checked coverage beyond our own fixtures. They exposed a missing endpoint in a discrete prior, which we fixed, and a missing relationship plot for the original regression’s unnamed predictor. |
 | 7 · Groups, regression, and time | The radon inspector links county sample sizes, effects, and floor comparisons. The original regression shows prior and posterior lines for its unnamed predictor. Time paths and dated observations preserve the order of the volatility and coal series, including gaps in the coal record. |
 | 8 · Graph layout | Dagre places variables in dependency order and routes long arrows between rows. The radon graph opens with all four previous crossings removed, so readers can follow the county effects into the likelihood before dragging a node. |
+| 9 · Layout selection | The exporter scores candidate arrow paths and embeds the chosen layout in the report. In the coal model, this removes all three crossings so readers can trace both arrows from each input. The other four gallery reports retain zero crossings. |
 
 ## 1. Export one model end to end
 
@@ -163,3 +164,21 @@ The report uses Dagre 3.1.1 for placement and takes its bend points for arrows t
 | Stochastic volatility | 0 | 0 |
 
 Offline Chromium verified zero node overlaps and zero arrows passing through unrelated nodes in radon. The installed-wheel checks also verified repeatable placement, a routed long dependency, and Fit after dragging on a synthetic model with a disconnected variable. On the local radon report, dragging `alpha` moved its arrows and the new position persisted after opening the inspector and using Fit.
+
+## 9. Choose a graph layout at export
+
+Open the coal report and trace both arrows from `late_rate` before dragging anything. All eight dependencies can be drawn without a crossing. One feasible arrangement stacks the three inputs down the middle, places `disasters_observed` and `disasters_unobserved` below them on opposite sides, and puts `disasters` at the bottom.
+
+**Layout selection.** During export, evaluate a small, deterministic set of candidates. Include the milestone 8 Dagre layout and at least one candidate that can stagger nodes or route edges around a row. Generate candidates from graph structure so the same approach works on models with different variable names. Embed the winning node positions and edge routes in the standalone HTML and use them when the report opens.
+
+Score candidates in this order, using the node dimensions and arrow paths that Cytoscape will display.
+
+1. Prefer layouts with clear, individually traceable arrows. Penalize overlapping node boxes, arrows through unrelated nodes, and paths that lie on top of one another.
+2. Minimize the number of crossing edge pairs along the displayed routes, including bends. Two arrows meeting at their common endpoint is expected. If those arrows cross elsewhere, count the pair.
+3. Break ties using downward dependency flow, fewer bends, and readable labels at the fitted zoom. Use a stable final tie-break so repeated exports give the same result.
+
+**Acceptance checks**
+
+- From an installed wheel, regenerate the five reports and open them in offline Chromium at 1280 × 900. Coal must improve from three crossing pairs to zero. Verify all eight arrows are individually traceable, all six labels are readable at the default zoom, and the other four reports retain zero crossings.
+- Check a synthetic model with the same dependencies and different variable names. Compare the selected geometry with the paths actually drawn, including a case with a bent edge. Repeat the export and check that positions and routes agree.
+- Drag a node, inspect it, and use **Fit**. Verify that arrows still follow the node and Fit preserves the edit. Hand off the local coal report with the before-and-after crossing counts.

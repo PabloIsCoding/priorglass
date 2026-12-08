@@ -10,6 +10,7 @@ from arviz import InferenceData
 from pymc import Model
 
 from ._draws import describe_draws
+from ._layout import describe_layout
 from ._model import describe_model
 from ._relationships import describe_relationships
 from ._views import describe_switch_views
@@ -44,6 +45,7 @@ def export_html(
     """
     constants = {}
     description = describe_model(model, max_values, constants)
+    description["layout"] = describe_layout(description)
     describe_switch_views(
         model, description["nodes"], constants, include_observed_points and max_values > 0
     )
@@ -81,15 +83,14 @@ def export_html(
     vendor = _ASSETS.joinpath("vendor")
     report = template.substitute(
         plotly_license=vendor.joinpath("plotly.LICENSE").read_text(encoding="utf-8"),
-        dagre_license=vendor.joinpath("dagre.LICENSE").read_text(encoding="utf-8"),
         payload=payload,
         cytoscape=vendor.joinpath("cytoscape.min.js").read_text(encoding="utf-8"),
-        dagre=vendor.joinpath("dagre.min.js").read_text(encoding="utf-8"),
         plotly=vendor.joinpath(bundle).read_text(encoding="utf-8"),
         styles=_ASSETS.joinpath("report.css").read_text(encoding="utf-8"),
         equations=_ASSETS.joinpath("equations.js").read_text(encoding="utf-8"),
         views=_ASSETS.joinpath("views.js").read_text(encoding="utf-8"),
         relationships=_ASSETS.joinpath("relationships.js").read_text(encoding="utf-8"),
+        graph=_ASSETS.joinpath("graph.js").read_text(encoding="utf-8"),
         script=_ASSETS.joinpath("report.js").read_text(encoding="utf-8"),
     )
     output = Path(path)

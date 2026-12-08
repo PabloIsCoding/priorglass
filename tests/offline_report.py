@@ -1,13 +1,18 @@
 """Run explicitly with Playwright and the installed wheel."""
 
+import json
 import re
+from itertools import pairwise
 
 import arviz as az
 import numpy as np
 import pymc as pm
+import pytest
 from playwright.sync_api import expect, sync_playwright
+from quickjs import Context
 
 from pymc_visualizer import export_html
+from pymc_visualizer._layout import _layout_script
 
 
 def open_variable(page, name):
@@ -15,6 +20,16 @@ def open_variable(page, name):
     page.get_by_role("searchbox", name="Filter variables").fill(name)
     page.get_by_role("navigation").get_by_role("button", name=name, exact=True).click()
     return page.get_by_role("dialog", name=name, exact=True)
+
+
+def assert_graph_fits(graph):
+    assert graph.evaluate("""el => {
+      const cy = el._cyreg.cy;
+      return cy.nodes().every(node => {
+        const box = node.renderedBoundingBox({includeLabels: false, includeOverlays: false});
+        return box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
+      });
+    }""")
 
 
 def test_offline_layered_layout(tmp_path):
@@ -83,13 +98,108 @@ def test_offline_layered_layout(tmp_path):
         page.get_by_role("button", name="Zoom in").click()
         page.get_by_role("button", name="Fit graph").click()
         assert graph.evaluate(snapshot) == moved
-        assert graph.evaluate("""el => {
-          const cy = el._cyreg.cy;
-          return cy.nodes().every(node => {
-            const box = node.renderedBoundingBox({includeLabels: false, includeOverlays: false});
-            return box.x1 >= 0 && box.y1 >= 0 && box.x2 <= cy.width() && box.y2 <= cy.height();
+        assert_graph_fits(graph)
+        browser.close()
+
+
+def test_offline_staggered_layout_matches_exported_geometry(tmp_path):
+    with pm.Model() as model:
+        z = pm.Normal("z")
+        x = pm.Normal("x")
+        w = pm.Normal("w")
+        first = pm.Deterministic("positive", z + x + w)
+        second = pm.Deterministic("signed", z - x - w)
+        pm.Deterministic("combined", first - second)
+    report = export_html(model, tmp_path / "layout.html")
+    repeated = export_html(model, tmp_path / "repeat.html")
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+        page.goto(report.as_uri())
+        payload = json.loads(page.locator("#model-data").text_content())
+        layout = payload["layout"]
+        assert len(payload["edges"]) == 8
+        assert any(layout["routes"])
+        rendered = page.locator("#graph").evaluate("""element => {
+          const cy = element._cyreg.cy;
+          return {
+            positions: Object.fromEntries(cy.nodes().map(node => [node.id(), node.position()])),
+            paths: cy.edges().map(edge => [
+              edge.sourceEndpoint(), ...(edge.segmentPoints() ?? []), edge.targetEndpoint(),
+            ]),
+          };
+        }""")
+        assert rendered["positions"] == layout["positions"]
+
+        context = Context()
+        context.eval(_layout_script())
+        context.set("payload", json.dumps(payload))
+        expected = json.loads(
+            context.eval("""
+          const {nodes, edges, layout} = JSON.parse(payload);
+          const graph = cytoscape({
+            headless: true, styleEnabled: true, style: graphStyle,
+            layout: {name: "preset", fit: false}, elements: graphElements(nodes, edges),
+          });
+          const geometry = measureGraph(graph, layout);
+          JSON.stringify({paths: geometry.paths, score: graphScore(edges, layout, geometry)});
+        """)
+        )
+        assert expected["score"][:4] == [0, 0, 0, 0]
+        for drawn, measured in zip(rendered["paths"], expected["paths"], strict=True):
+            for drawn_point, measured_point in zip(drawn, measured, strict=True):
+                assert drawn_point == pytest.approx(measured_point, abs=1e-6)
+
+        page.goto(repeated.as_uri())
+        assert json.loads(page.locator("#model-data").text_content())["layout"] == layout
+        browser.close()
+
+
+@pytest.mark.parametrize(
+    ("chain_length", "width", "height"),
+    [
+        pytest.param(0, 1280, 900, id="shared_branches"),
+        pytest.param(300, 844, 390, id="short_viewport"),
+        pytest.param(600, 1280, 900, id="deep_chain"),
+    ],
+)
+def test_offline_layout_recovers_from_unusable_candidates(tmp_path, chain_length, width, height):
+    with pm.Model() as model:
+        if chain_length:
+            chain = [pm.Normal("step_0")]
+            for i in range(1, chain_length):
+                chain.append(pm.Normal(f"step_{i}", mu=chain[-1]))
+            expected_edges = {(a.name, b.name) for a, b in pairwise(chain)}
+        else:
+            roots = [pm.Normal(f"weight_{i}") for i in range(6)]
+            branches = [pm.Normal(name, mu=sum(roots), observed=0) for name in ("left", "right")]
+            expected_edges = {(root.name, branch.name) for root in roots for branch in branches}
+
+    filename = f"chain_{chain_length}.html" if chain_length else "shared_branches.html"
+    report = export_html(model, tmp_path / filename)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": width, "height": height})
+        page.goto(report.as_uri())
+        graph = page.locator("#graph")
+        assert_graph_fits(graph)
+        page.get_by_role("button", name="Zoom in").click()
+        page.get_by_role("button", name="Fit graph").click()
+        assert_graph_fits(graph)
+        edges = graph.evaluate("""element => {
+          const cy = element._cyreg.cy;
+          return cy.edges().map(edge => {
+            const points = [edge.sourceEndpoint(), ...(edge.segmentPoints() ?? []),
+                            edge.targetEndpoint()];
+            if (points.some(point => !Number.isFinite(point?.x) || !Number.isFinite(point?.y))) {
+              throw new Error("Missing edge " + edge.id());
+            }
+            return [edge.source().data("label"), edge.target().data("label")];
           });
         }""")
+        assert len(edges) == len(expected_edges)
+        assert {tuple(edge) for edge in edges} == expected_edges
         browser.close()
 
 
