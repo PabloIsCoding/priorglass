@@ -194,7 +194,6 @@ function mountRelationship(panel, target, entry, relationship, sources, predicti
     const expanded = inspector.classList.toggle("relationship-expanded");
     expand.textContent = expanded ? "Shrink plot" : "Expand plot";
     expand.setAttribute("aria-expanded", String(expanded));
-    if (plot.classList.contains("js-plotly-plot")) Plotly.Plots.resize(plot);
   });
 
   if (twoNumeric) {

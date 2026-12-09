@@ -265,8 +265,9 @@ def inspect_radon(page):
 def inspect_disasters(page):
     switchpoint = select_variable(page, "switchpoint")
     expect(switchpoint.get_by_text("Probability", exact=True)).to_be_visible()
-    for name in ("early_rate", "late_rate"):
-        select_variable(page, name)
+    compact = select_variable(page, "early_rate").bounding_box()["width"]
+    assert compact == 400
+    select_variable(page, "late_rate")
     measured = select_variable(page, "disasters_observed")
     expect(measured.locator(".summary-stats").get_by_text("109", exact=True)).to_be_visible()
     expect(measured.locator("math mtable")).to_contain_text("early_rate")
@@ -276,6 +277,21 @@ def inspect_disasters(page):
     assert plot.evaluate("el => el.data[0].y.filter(value => value === null).length") == 2
     missing = select_variable(page, "disasters_unobserved")
     expect(missing.locator("#inspector-role")).to_have_text("Free variable")
+    assert compact < missing.bounding_box()["width"] < 1280 * 2 / 3
+    equation = missing.get_by_role("region", name="Equation")
+    assert equation.evaluate("el => el.scrollWidth === el.clientWidth")
+    expect(equation.locator(".equation-lines")).to_have_count(0)
+    for term in (
+        "disasters_unobserved",
+        "Poisson",
+        "early_rate",
+        "late_rate",
+        "switchpoint≥row coordinate",
+        "[selected rows]",
+    ):
+        expect(equation.locator("math")).to_contain_text(term)
+    expect(equation.locator("math")).to_have_css("font-size", "17.92px")
+    assert select_variable(page, "early_rate").bounding_box()["width"] == compact
     combined = select_variable(page, "disasters")
     expect(combined.get_by_text("Unsupported operation: AdvancedIncSubtensor.")).to_be_visible()
 

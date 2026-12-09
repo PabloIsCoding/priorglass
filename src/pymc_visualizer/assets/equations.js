@@ -11,6 +11,9 @@ const mathInfix = {
   add: ["+", 1], sub: ["−", 1], mul: ["·", 2], matmul: ["×", 2],
 };
 const nativeMath = typeof MathMLElement !== "undefined" && CSS.supports("math-style", "normal");
+const mathBreaks = new WeakMap();
+const mathIndices = new WeakSet();
+const equationLayouts = new WeakMap();
 
 function mathLabels(nodes) {
   const preferred = names => greekNames.get(names) ?? names;
@@ -31,8 +34,16 @@ function mathElement(tag, children) {
   return element;
 }
 
-function mathOperator(symbol) {
-  return mathElement("mo", [symbol]);
+function mathOperator(symbol, breakAt) {
+  const operator = mathElement("mo", [symbol]);
+  if (breakAt) mathBreaks.set(operator, breakAt);
+  return operator;
+}
+
+function mathSpace(width) {
+  const space = mathElement("mspace", []);
+  space.setAttribute("width", width);
+  return space;
 }
 
 function mathIdentifier(label) {
@@ -48,7 +59,7 @@ function mathFence(items, left = "(", right = ")") {
 }
 
 function mathList(items) {
-  return items.flatMap((item, index) => index ? [mathOperator(","), item] : [item]);
+  return items.flatMap((item, index) => index ? [mathOperator(",", "after"), item] : [item]);
 }
 
 function mathCall(name, args) {
@@ -92,16 +103,20 @@ function mathExpression(tree, names, minPrecedence = 0) {
     const row = (value, ...qualifier) => mathElement("mtr", [
       mathElement("mtd", [render(value)]), mathElement("mtd", qualifier),
     ]);
-    const cases = mathRow(mathOperator("{"), mathElement("mtable", [
-      row(yes, mathElement("mtext", ["if "]), render(condition)),
+    const brace = mathOperator("{");
+    brace.setAttribute("stretchy", "true");
+    const table = mathElement("mtable", [
+      row(yes, mathElement("mtext", ["if"]), mathSpace(".3em"), render(condition)),
       row(no, mathElement("mtext", ["otherwise"])),
-    ]));
+    ]);
+    table.classList.add("equation-cases");
+    const cases = mathRow(brace, table);
     return minPrecedence ? mathFence([cases]) : cases;
   }
   if (Object.hasOwn(mathInfix, op)) {
     const [symbol, precedence] = mathInfix[op];
     const parts = args.flatMap((arg, index) => index
-      ? [mathOperator(symbol), render(arg, precedence + 1)]
+      ? [mathOperator(symbol, "before"), render(arg, precedence + 1)]
       : [render(arg, precedence + 1)]);
     return precedence < minPrecedence ? mathFence(parts) : mathRow(...parts);
   }
@@ -118,7 +133,9 @@ function mathExpression(tree, names, minPrecedence = 0) {
     const indexed = ["true_div", "sqrt"].includes(base.op)
       ? mathFence([render(base)])
       : render(base, 4);
-    return mathRow(indexed, mathFence(items, "[", "]"));
+    const subscript = mathFence(items, "[", "]");
+    mathIndices.add(subscript);
+    return mathRow(indexed, subscript);
   }
   if (op === "slice") {
     const parts = args[2] == null ? args.slice(0, 2) : args;
@@ -132,7 +149,7 @@ function mathExpression(tree, names, minPrecedence = 0) {
   return mathCall(op, [...args.map(arg => render(arg)), ...parameters]);
 }
 
-function showEquation(panel, equation, text) {
+function showEquation(panel, equation, text, stacked) {
   if (!nativeMath) {
     append(panel, "code", text);
     return;
@@ -144,7 +161,94 @@ function showEquation(panel, equation, text) {
   const math = mathElement("math", [equation]);
   math.setAttribute("display", "block");
   viewport.append(math);
+  equationLayouts.set(viewport, { math, equation, stacked });
   const plain = append(panel, "details", undefined, "equation-text");
   append(plain, "summary", "Plain text");
   append(plain, "code", text);
+}
+
+function horizontalPadding(element) {
+  const style = getComputedStyle(element);
+  return parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+}
+
+function sizeInspectorEquations() {
+  const chrome = inspector.offsetWidth - inspector.clientWidth + horizontalPadding(details);
+  let required = 0;
+  for (const viewport of details.querySelectorAll(".equation")) {
+    const layout = equationLayouts.get(viewport);
+    layout.width = layout.math.getBoundingClientRect().width;
+    required = Math.max(required, layout.width + chrome + horizontalPadding(viewport));
+  }
+  inspector.style.setProperty("--equation-width", Math.ceil(required) + "px");
+  layoutEquations();
+}
+
+function layoutEquations() {
+  for (const viewport of details.querySelectorAll(".equation")) {
+    const layout = equationLayouts.get(viewport);
+    const available = viewport.getBoundingClientRect().width - horizontalPadding(viewport);
+    if (available <= 0 || available === layout.available) continue;
+    layout.available = available;
+    const { math, equation, stacked } = layout;
+    math.replaceChildren(equation);
+    if (layout.width <= available) continue;
+
+    const statements = stacked ? stacked() : [equation];
+    const lines = statements.flatMap((statement, index) =>
+      wrapMathStatement(math, statement, available, index > 0));
+    if (lines.length > 1) {
+      const table = mathElement("mtable", lines.map(line =>
+        mathElement("mtr", [mathElement("mtd", [line])])));
+      table.classList.add("equation-lines");
+      math.replaceChildren(table);
+    }
+  }
+}
+
+function mathLineParts(statement) {
+  const parts = [[]];
+  function visit(term) {
+    // Let the base of an indexed expression wrap, keeping the indices intact.
+    if (term.localName === "mrow" && !mathIndices.has(term)) {
+      for (const child of term.children) visit(child);
+      return;
+    }
+    const boundary = mathBreaks.get(term);
+    if (boundary === "before") parts.push([]);
+    parts.at(-1).push(term);
+    if (boundary === "after") parts.push([]);
+  }
+  visit(statement);
+  return parts.filter(part => part.length);
+}
+
+function wrapMathStatement(math, statement, width, indent) {
+  function newLine(indented) {
+    const line = mathRow();
+    if (indented) line.append(mathSpace("1em"));
+    math.replaceChildren(line);
+    return line;
+  }
+
+  let line = newLine(indent);
+  line.append(statement.cloneNode(true));
+  if (line.getBoundingClientRect().width <= width) return [line];
+  const parts = mathLineParts(statement);
+  if (parts.length === 1) return [line];
+
+  line = newLine(indent);
+  const lines = [line];
+  let hasPart = false;
+  for (const part of parts) {
+    const terms = part.map(term => term.cloneNode(true));
+    line.append(...terms);
+    if (hasPart && line.getBoundingClientRect().width > width) {
+      line = newLine(true);
+      line.append(...terms);
+      lines.push(line);
+    }
+    hasPart = true;
+  }
+  return lines;
 }

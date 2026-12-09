@@ -401,29 +401,56 @@ function showDataSummary(node) {
 }
 
 function mathDistributionParameter(parameter) {
-  let value = mathOperator("?");
-  if (parameter.tree) {
-    value = mathExpression(parameter.tree, equationNames);
-  } else if (parameter.distribution) {
-    const { family, parameters } = parameter.distribution;
-    value = parameters
-      ? mathCall(family, parameters.map(mathDistributionParameter))
-      : mathIdentifier(family);
-  }
   return mathRow(
-    mathIdentifier(greekNames.get(parameter.name) ?? parameter.name), mathOperator("="), value,
+    mathIdentifier(mathParameterLabel(parameter)), mathOperator("="), mathDistributionValue(parameter),
   );
 }
 
-function showDistribution(node) {
+function mathParameterLabel(parameter) {
+  return greekNames.get(parameter.name) ?? parameter.name;
+}
+
+function mathDistributionValue(parameter) {
+  if (parameter.tree) {
+    return mathExpression(parameter.tree, equationNames);
+  }
+  if (parameter.distribution) {
+    const { family, parameters } = parameter.distribution;
+    return parameters
+      ? mathCall(family, parameters.map(mathDistributionParameter))
+      : mathIdentifier(family);
+  }
+  return mathOperator("?");
+}
+
+function showDistribution(node, parents) {
   const panel = section("Model distribution");
   const { family, parameters } = node.distribution;
   if (parameters?.length && parameters.every(parameter => !parameter.name.startsWith("Parameter "))) {
-    const args = parameters.map(mathDistributionParameter);
+    const nodeLabel = equationNames.get(node.id);
+    const statement = args => mathRow(
+      mathIdentifier(nodeLabel), mathOperator("∼", "after"), mathCall(family, args),
+    );
     const text = parameters.map(parameter => parameter.name + "=" + (parameter.expression ?? "?"));
     showEquation(panel,
-      mathRow(mathIdentifier(equationNames.get(node.id)), mathOperator("∼"), mathCall(family, args)),
+      statement(parameters.map(mathDistributionParameter)),
       node.name + " ~ " + family + "(" + text.join(", ") + ")",
+      () => {
+        const modelLabels = new Set([nodeLabel, ...parents.map(edge => equationNames.get(edge.source))]);
+        const parameterName = parameter => {
+          const label = mathParameterLabel(parameter);
+          const symbol = mathIdentifier(label);
+          return modelLabels.has(label)
+            ? mathElement("msub", [symbol, mathIdentifier(family)])
+            : symbol;
+        };
+        return [
+          statement(parameters.map(parameterName)),
+          ...parameters.map(parameter => mathRow(
+            parameterName(parameter), mathOperator("=", "after"), mathDistributionValue(parameter),
+          )),
+        ];
+      },
     );
     const limitations = parameters.filter(parameter => parameter.note);
     if (limitations.length) {
@@ -449,7 +476,7 @@ function showFormula(node) {
   }
   showEquation(panel, mathRow(
     mathIdentifier(equationNames.get(node.id)),
-    mathOperator("="),
+    mathOperator("=", "after"),
     mathExpression(node.formula_tree, equationNames),
   ), node.name + " = " + node.formula);
 }
@@ -498,16 +525,17 @@ function showNode(node, trigger, switching = false) {
       ? node.shape.map(size => size ?? "?").join(" × ") : "Scalar"],
     ...(node.dims.length ? [["Dimensions", node.dims.map(dim => dim ?? "—").join(", ")]] : []),
   ]);
-  if (node.distribution) showDistribution(node);
+  const parents = model.edges.filter(edge => edge.target === node.id);
+  if (node.distribution) showDistribution(node, parents);
   if (node.role === "Deterministic" || node.role === "Potential") showFormula(node);
 
-  const parents = model.edges.filter(edge => edge.target === node.id);
   if (parents.length) {
     const dependencies = section("Depends on");
     append(dependencies, "p", parents.map(edge => nodes.get(edge.source).name).join(", "));
   }
 
   if (!inspector.open) inspector.show();
+  sizeInspectorEquations();
   if (dataPlot) renderChart(dataPlot, {
     kind: "binned", ...node.summary.histogram, color: colors[node.role],
   });
@@ -527,6 +555,17 @@ function showNode(node, trigger, switching = false) {
   }
   inspector.scrollTop = scroll;
 }
+
+new ResizeObserver(() => {
+  if (!inspector.open) return;
+  layoutEquations();
+  for (const plot of details.querySelectorAll(".js-plotly-plot")) {
+    if (plot.clientWidth && plot.clientHeight) {
+      // The inspector can change size without a window resize.
+      Plotly.Plots.resize(plot).catch(() => {});
+    }
+  }
+}).observe(details);
 
 function closeInspector() {
   inspector.close();
@@ -640,7 +679,7 @@ function buildGraph() {
   }
   document.getElementById("fit").addEventListener("click", fitGraph);
   fitGraph();
-  new ResizeObserver(fitGraph).observe(graphElement);
+  new ResizeObserver(() => graph.resize()).observe(graphElement);
   for (const [id, factor] of [["zoom-in", 1.2], ["zoom-out", 1 / 1.2]]) {
     document.getElementById(id).addEventListener("click", () => graph.zoom({
       level: graph.zoom() * factor,

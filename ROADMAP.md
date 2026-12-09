@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–12 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes five reports based on official PyMC models.
+Milestones 1–13 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes five reports based on official PyMC models.
 
 ## Project history
 
@@ -18,6 +18,7 @@ Milestones 1–12 are complete. The [local gallery](#6-validate-the-visualizer-a
 | 10 · Posterior forest plots | Grouped coefficients open with medians and 94% HDIs from the full supplied posterior. In the radon report, readers can compare county intercepts on one scale and select a county to inspect its draws. |
 | 11 · Graph previews | Readers can see priors, dimensions, and observed data directly on graph nodes. In radon, the graph shows how the four county intercepts share a conditional prior and how their posterior intervals differ after fitting. Large graphs draw previews as visible nodes become legible. |
 | [12 · Before and after fitting](#12-switch-the-whole-graph-between-before-and-after-fitting) | One click switches the whole graph between fitting views in a single offline report. Readers can also switch one node to compare a selected coefficient’s prior and posterior in place. |
+| [13 · Readable equations](#13-make-equations-readable-in-the-inspector) | The inspector widens so readers can see both coal disaster rates and the switchpoint condition together. On phones, long formulas wrap and distribution parameters can appear on separate lines, with subscripts where their names overlap model variables. |
 
 ## 1. Export one model end to end
 
@@ -238,3 +239,17 @@ Determine availability from displayable results after variable matching and expo
 - In a synthetic model with two fitted parameters, override both nodes, reopen one and choose **Follow graph**. Verify that only its exception clears. Click the already selected graph option to reset the other node. Repeat with the opposite graph option. Check that the cards, inspector, exception count and relationship draws agree throughout.
 - Exercise distinct model structures. For a grouped model such as radon, check a selected group’s posterior interval and its labeled prior information. For a dated vector with supplied prior and posterior draws, verify a time path against each source. On a likelihood with a posterior predictive overlay enabled, switch to **Before fitting** and check both the traces and the axis range.
 - Check model-only, prior-only, posterior-only, posterior-predictive-only and partially matched exports. Verify that `max_draws=0` yields the before-fitting view and `max_values=0` omits observation summaries and individual observations in either view. Hand off local reports from two different model structures with the nodes to inspect.
+
+## 13. Make equations readable in the inspector
+
+Before this milestone, the Poisson statement on `disasters_unobserved` in the coal report measured about 731 CSS pixels across at 1280 × 900 in offline Chromium. The equation had 358 pixels of visible width inside a 400-pixel inspector. A reader had to scroll from the variable name to the switchpoint condition and the selected-row index to understand one statement.
+
+**Size the inspector to the equation on opening.** Start at the current compact width for a short expression. For longer math, use the rendered width of the widest visible equation plus the panel padding. On desktop, grow up to roughly two thirds of the viewport so the graph stays in view. A reader opening the coal node should see the whole statement at its usual type size in one glance. Apply this behavior to distributions, deterministic formulas and potential terms. Opening another node computes its own width. Resizing the window recomputes the available space.
+
+**Use vertical space when the expression still runs wide.** On a narrow screen, give the inspector the available width. Lay long distributions out as a model statement with named parameter definitions underneath when that helps. Allow long formulas to continue on indented lines at operator boundaries. Keep fractions, exponents, indices and each case paired with its condition. Preserve grouping and the exact PyMC names in the existing **Plain text** disclosure. An indivisible term wider than the viewport can scroll within its equation using touch or keyboard. Keep the inspector heading and Close control reachable.
+
+**Acceptance checks**
+
+- Open the installed-wheel coal report offline at 1280 × 900. On the first click, the variable name, Poisson family, both rates, switchpoint condition and selected-row index are visible together at normal equation size. Verify the math fits the equation region horizontally. Open `early_rate` and check that its short distribution uses the compact inspector.
+- Check a synthetic deterministic with a long indexed sum or product and a potential with a nested expression. At a phone viewport of 390 × 844, verify that breakable expressions use multiple lines, that a reader can trace grouping and subscripts, and that any horizontal scrolling for an exceptionally long identifier stays inside the equation. Verify keyboard access to the full identifier, plain text and Close.
+- With a fitted node open, resize the window and switch fitting views. Open and close an expanded relationship plot. Verify that equations settle at the appropriate width, plots fit their container, and the selected coordinate, graph zoom and dragged node positions survive resizing. Hand off the coal report and one unrelated model with a long formula for visual review.

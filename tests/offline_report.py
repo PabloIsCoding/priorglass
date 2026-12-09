@@ -113,6 +113,18 @@ def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path)
         expect(feature.locator("option:checked")).to_have_text("width")
         assert page.evaluate(fitted_card) == ["feature=width", "Posterior draws", ["4", "6"]]
         assert graph.evaluate(geometry) == initial
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(inspector.get_by_role("button", name="Close")).to_be_in_viewport()
+        expect(feature.locator("option:checked")).to_have_text("width")
+        page.wait_for_function(
+            """() => [...document.querySelectorAll(".js-plotly-plot")].every(
+                plot => plot._fullLayout.width === plot.clientWidth
+            )"""
+        )
+        assert graph.evaluate(geometry) == initial
+        page.set_viewport_size({"width": 1280, "height": 900})
+        expect(feature.locator("option:checked")).to_have_text("width")
+        assert graph.evaluate(geometry) == initial
 
         for name in ("a", "b"):
             inspector = open_variable(page, name)
@@ -198,9 +210,12 @@ def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path)
 def test_offline_leaving_an_expanded_posterior_only_relationship(tmp_path):
     with pm.Model() as model:
         x = pm.Data("x", [0.0, 1.0])
-        slope = pm.Normal("slope")
-        pm.Deterministic("line", x * slope)
-    draws = az.from_dict(posterior={"slope": [[1.0, 2.0]]})
+        slope = pm.Normal("baseline_predictor_slope")
+        offset = pm.Normal("baseline_outcome_offset")
+        pm.Deterministic("line", x * slope + offset + x**2 * slope)
+    draws = az.from_dict(
+        posterior={"baseline_predictor_slope": [[1.0, 2.0]], "baseline_outcome_offset": [[0, 1]]}
+    )
     report = export_html(model, tmp_path / "line.html", idata=draws)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -208,10 +223,20 @@ def test_offline_leaving_an_expanded_posterior_only_relationship(tmp_path):
         page.goto(report.as_uri())
         inspector = open_variable(page, "line")
         normal_width = inspector.bounding_box()["width"]
+        assert normal_width > 400
+        expect(inspector.locator(".equation-lines")).to_have_count(0)
         inspector.get_by_text("Open relationship plot", exact=True).click()
         inspector.get_by_role("button", name="Expand plot").click()
         expanded_width = inspector.bounding_box()["width"]
         assert expanded_width > normal_width
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(inspector.locator(".equation-lines > mtr").nth(1)).to_be_visible()
+        page.wait_for_function("""() => {
+            const plot = document.querySelector(".relationship-plot");
+            return plot._fullLayout.width === plot.clientWidth;
+        }""")
+        page.set_viewport_size({"width": 1280, "height": 900})
+        expect(inspector.locator(".equation-lines")).to_have_count(0)
 
         graph_view = page.get_by_role("group", name="Model view")
         graph_view.get_by_role("button", name="Before fitting").click()
@@ -227,6 +252,13 @@ def test_offline_leaving_an_expanded_posterior_only_relationship(tmp_path):
         inspector.get_by_text("Open relationship plot", exact=True).click()
         expect(plot).to_be_hidden()
         assert inspector.bounding_box()["width"] == normal_width
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        inspector.get_by_role("button", name="Shrink plot").click()
+        assert inspector.bounding_box()["width"] == normal_width
+        page.wait_for_function("""() => {
+            const plot = document.querySelector(".relationship-plot");
+            return plot._fullLayout.width === plot.clientWidth;
+        }""")
         browser.close()
 
 
@@ -1314,11 +1346,19 @@ def test_offline_math_layout_and_fallback(tmp_path):
         linear = pm.Deterministic("mu", alpha + x @ beta)
         pm.Deterministic("fraction", (alpha + other_alpha) ** 2 / (linear + 1))
         pm.Deterministic("typed_sum", linear.sum(axis=0, dtype="int64"))
+        rates = [
+            pm.Normal(f"{season}_baseline_rate", shape=2)
+            for season in ("spring", "summer", "autumn", "winter")
+        ]
+        summed_rates = rates[0][0] + rates[1][1] + rates[2][0] + rates[3][1]
+        total = pm.Deterministic("total", summed_rates)
+        pm.Potential("penalty", (total - rates[0][1]) ** 2 / 2 + (rates[2][0] + rates[3][1]))
+        pm.Normal("wide", mu=summed_rates, sigma=2)
         pm.Normal("y", mu=linear, sigma=1, observed=[1.0, 2.0])
     report = export_html(model, tmp_path / "math.html")
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(offline=True, viewport={"width": 390, "height": 720})
+        page = browser.new_page(offline=True, viewport={"width": 390, "height": 844})
         page.goto(report.as_uri())
         inspector = open_variable(page, "fraction")
         fraction = inspector.locator("math mfrac")
@@ -1330,6 +1370,34 @@ def test_offline_math_layout_and_fallback(tmp_path):
         inspector = open_variable(page, "typed_sum")
         expect(inspector.locator("math")).to_have_text('typed_sum=sum(μ,axis=(0,),dtype="int64")')
         page.keyboard.press("Escape")
+        for name in ("total", "penalty"):
+            inspector = open_variable(page, name)
+            equation = inspector.get_by_role("region", name="Equation")
+            expect(equation.locator(".equation-lines > mtr").nth(1)).to_be_visible()
+            assert equation.evaluate("el => el.scrollWidth === el.clientWidth")
+            if name == "total":
+                expect(equation.locator("math")).to_have_text(
+                    "total=((spring_baseline_rate[0]+summer_baseline_rate[1])"
+                    "+autumn_baseline_rate[0])+winter_baseline_rate[1]"
+                )
+            else:
+                expect(equation.locator("math mfrac msup")).to_have_text(
+                    "(total−spring_baseline_rate[1])2"
+                )
+                expect(equation.locator("math")).to_contain_text(
+                    "+(autumn_baseline_rate[0]+winter_baseline_rate[1])"
+                )
+            page.keyboard.press("Escape")
+
+        inspector = open_variable(page, "wide")
+        equation = inspector.get_by_role("region", name="Equation")
+        lines = equation.locator(".equation-lines > mtr")
+        expect(lines.first).to_have_text("wide∼Normal(μ,σ)")
+        expect(lines.nth(1)).to_contain_text("μ=")
+        expect(lines.last).to_have_text("σ=2")
+        assert equation.evaluate("el => el.scrollWidth === el.clientWidth")
+        page.keyboard.press("Escape")
+
         inspector = open_variable(page, "mu")
         expect(inspector.locator("math")).to_have_text(f"μ=alpha+{long_name}×β")
         expect(
@@ -1341,7 +1409,23 @@ def test_offline_math_layout_and_fallback(tmp_path):
         ).to_be_visible()
         viewport = inspector.get_by_role("region", name="Equation")
         assert viewport.evaluate("el => el.scrollWidth > el.clientWidth")
-        page.keyboard.press("Escape")
+        assert inspector.evaluate("el => el.scrollWidth === el.clientWidth")
+        close = inspector.get_by_role("button", name="Close")
+        expect(close).to_be_focused()
+        page.keyboard.press("Tab")
+        expect(viewport).to_be_focused()
+        page.keyboard.press("ArrowRight")
+        page.wait_for_function("() => document.activeElement.scrollLeft > 0")
+        page.keyboard.press("Tab")
+        plain = inspector.get_by_text("Plain text", exact=True)
+        expect(plain).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(inspector.locator(".equation-text code")).to_have_text(
+            f"mu = alpha + {long_name} @ beta"
+        )
+        expect(close).to_be_in_viewport()
+        close.press("Enter")
+        expect(inspector).to_be_hidden()
         inspector = open_variable(page, "y")
         expect(inspector.locator("math")).to_have_text("y∼Normal(μ=μ,σ=1)")
 
@@ -1376,10 +1460,10 @@ def test_offline_random_walk_distribution_before_sampling(tmp_path):
         distribution = inspector.locator("section").filter(has_text="Model distribution")
         equation = distribution.locator("math")
         expect(equation).to_be_visible()
-        expect(equation).to_have_text(
-            "volatility∼RandomWalk(Initial value=Normal(μ=0,σ=100),"
-            "Increment=Normal(μ=0.0,σ=step_size),Length=6)"
-        )
+        expect(equation).to_contain_text("volatility∼RandomWalk(")
+        expect(equation).to_contain_text("Initial value=Normal(μ=0,σ=100)")
+        expect(equation).to_contain_text("Increment=Normal(μ=0.0,σ=step_size)")
+        expect(equation).to_contain_text("Length=6")
         distribution.get_by_text("Plain text", exact=True).click()
         plain = distribution.locator("code")
         expect(plain).to_be_visible()
@@ -1579,4 +1663,78 @@ def test_offline_predictive_only_surface_preserves_outcome_axis(tmp_path):
         expect(
             inspector.get_by_role("combobox", name="width").locator("option:checked")
         ).to_have_text("0.3")
+        browser.close()
+
+
+def test_phone_wraps_sum_before_indexing(tmp_path):
+    with pm.Model() as model:
+        terms = [
+            pm.Normal(f"{name}_offset", shape=2) for name in ("north", "east", "south", "west")
+        ]
+        combined = terms[0] + terms[1] + terms[2] + terms[3]
+        pm.Deterministic("selected_offset", combined[1])
+    report = export_html(model, tmp_path / "indexed_sum.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 390, "height": 844})
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "selected_offset")
+        equation = inspector.get_by_role("region", name="Equation")
+        lines = equation.locator(".equation-lines > mtr")
+        expect(lines.nth(1)).to_be_visible()
+        expect(lines.last).to_contain_text("west_offset)[1]")
+        content, visible = equation.evaluate("el => [el.scrollWidth, el.clientWidth]")
+        assert content <= visible
+        browser.close()
+
+
+def test_expand_relationship_preserves_wide_equation(tmp_path):
+    with pm.Model() as model:
+        predictor = pm.Data("instrument_reading_" + "calibrated_" * 4, [1.0, 2.0, 3.0])
+        pm.Deterministic("trend", predictor**2 + 2 * predictor + 1)
+    report = export_html(model, tmp_path / "wide_relationship.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 1920, "height": 1080})
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "trend")
+        inspector.get_by_text("Open relationship plot", exact=True).click()
+        plot = inspector.locator(".relationship-plot")
+        before = plot.bounding_box()
+        inspector.get_by_role("button", name="Expand plot").click()
+        expanded = plot.bounding_box()
+        assert expanded["width"] >= before["width"]
+        assert expanded["height"] > before["height"]
+        inspector.get_by_role("button", name="Shrink plot").click()
+        assert plot.bounding_box()["width"] == before["width"]
+        browser.close()
+
+
+def test_stacked_parameters_distinguish_referenced_model_variables(tmp_path):
+    with pm.Model() as model:
+        mu = pm.Normal("mu")
+        sigma = pm.HalfNormal("sigma")
+        name = "instrument_reading_at_calibration"
+        pm.Normal(name, mu=sigma, sigma=pm.math.exp(mu))
+    report = export_html(model, tmp_path / "parameter_names.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 390, "height": 844})
+        page.goto(report.as_uri())
+        inspector = open_variable(page, name)
+        math = inspector.get_by_role("region", name="Equation").locator("math")
+        expect(math).to_contain_text("Normal")
+        expect(math.locator("msub")).to_have_text(["μNormal", "σNormal", "μNormal", "σNormal"])
+        lines = math.locator(".equation-lines > mtr")
+        expect(lines.nth(-2)).to_have_text("μNormal=σ")
+        expect(lines.last).to_have_text("σNormal=exp(μ)")
+        inspector.get_by_text("Plain text", exact=True).click()
+        plain = inspector.locator(".equation-text code")
+        page.set_viewport_size({"width": 1280, "height": 844})
+        expect(math).to_have_text(f"{name}∼Normal(μ=σ,σ=exp(μ))")
+        expect(plain).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 844})
+        expect(lines.last).to_have_text("σNormal=exp(μ)")
+        expect(plain).to_be_visible()
+        expect(plain).to_have_text(f"{name} ~ Normal(mu=sigma, sigma=exp(mu))")
         browser.close()
