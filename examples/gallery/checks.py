@@ -1,6 +1,7 @@
 """Compare the exported report with inputs and draws from the gallery models."""
 
 import numpy as np
+import pymc as pm
 from arviz import hdi
 
 
@@ -226,6 +227,46 @@ def check_report(key, payload, observations, idata, limit):
         note = nodes["disasters"]["formula_note"]
         assert "AdvancedIncSubtensor" in note
         results.append(("unsupported", f"disasters, reconstruction formula. {note}"))
+    elif key == "zero-inflated-poisson":
+        edge_set({("ap", "y_obs"), ("al", "y_obs")})
+        node = nodes["y_obs"]
+        assert node["dims"] == []
+        observed_summary(node, observations)
+        histogram = node["summary"]["histogram"]
+        assert histogram["y"][histogram["x"].index(0)] == np.count_nonzero(observations == 0)
+        distribution = node["distribution"]
+        assert distribution["family"] == "ZeroInflatedPoisson"
+        assert [(param["name"], param["expression"]) for param in distribution["parameters"]] == [
+            ("Structural-zero probability", "sigmoid(ap)"),
+            ("Poisson weight", "1 - sigmoid(ap)"),
+            ("Poisson rate", "exp(al)"),
+        ]
+        probability = np.exp(pm.logp(pm.ZeroInflatedPoisson.dist(psi=0.75, mu=2), 0).eval())
+        np.testing.assert_allclose(probability, 0.25 + 0.75 * np.exp(-2))
+        verified(
+            "Open y_obs. Follow ap and al into the two component weights and the Poisson rate. "
+            "With structural-zero probability 0.25 and rate 2, the total probability of zero "
+            f"is 0.25 + 0.75 × exp(−2) ≈ {probability:.4f}. The histogram shows recorded counts."
+        )
+    elif key == "censored-normal":
+        edge_set({("mu", "obs"), ("sigma", "obs")})
+        node = nodes["obs"]
+        assert node["dims"] == []
+        observed_summary(node, observations)
+        distribution = node["distribution"]
+        assert distribution["family"] == "Censored"
+        base, lower, upper = distribution["parameters"]
+        assert base["expression"] == "Normal(mu=mu, sigma=sigma)"
+        assert (lower["name"], lower["expression"]) == ("Lower bound", "-1")
+        assert (upper["name"], upper["expression"]) == ("Upper bound", "1")
+        assert node["summary"]["censoring"] == {
+            "lower": np.count_nonzero(observations == -1),
+            "upper": np.count_nonzero(observations == 1),
+        }
+        verified(
+            "Open obs for the base Normal, the two censoring bounds, and their recording rule. "
+            "The summary shows four readings, with two at the lower bound and one at the upper."
+        )
     else:
         edge_set(
             {

@@ -22,6 +22,8 @@ Open `model.html` in a browser. Before sampling, click a root random variable to
 
 The exporter evaluates PyMC’s log probability on a grid using its inverse CDF or CDF to choose the plotting range. For a distribution that only provides a log probability, it tries a grid around the support point and checks how much probability it covers. It also supports coordinate marginals for MvNormal, Dirichlet, and Multinomial variables. The inspector reports when a one-dimensional probability plot is unavailable, including for improper priors and unsupported joint or custom distributions.
 
+For a zero-inflated Poisson likelihood, the inspector shows the probability of a structural zero, the weight of the Poisson component, and its rate. A censored likelihood shows its base distribution and recording bounds. The observed summary counts readings at each bound when its values are available at export.
+
 Data histograms and statistics use all finite entries across the variable's dimensions. The inspector typesets formulas and known distributions using the browser's native math layout. It widens to fit longer equations while keeping the graph visible. On narrow screens, long formulas wrap and distributions can show their parameter definitions on separate lines. Focus an equation to scroll horizontally when a term is wider than the panel. Open **Plain text** to copy an expression with its original PyMC names. The inspector identifies unsupported operations alongside the affected expression.
 
 Pass `max_values=0` to omit data and observation summaries when sharing a report. You can try the regression example after setting up the development environment.
@@ -102,7 +104,9 @@ uv run python examples/gallery/build.py
 uv run python examples/gallery/build.py radon
 ```
 
-The second command regenerates just the radon report and updates its index entry. The reports use short, seeded runs to verify the visualizations. You can move the gallery directory and open it offline.
+The second command regenerates just the radon report and updates its index entry. Where the gallery uses draws, it verifies the visualizations with short, seeded runs. You can move the gallery directory and open it offline.
+
+In **Zero-inflated Poisson**, open `y_obs` to see the two ways a zero can arise. In **Censored Normal**, open `obs` to see how measurements outside the bounds are recorded. Both reports use synthetic observations and open before fitting.
 
 With the locked development dependencies, use `PYTENSOR_FLAGS=cxx=,mode=NUMBA` to build the gallery on systems without Python C headers.
 

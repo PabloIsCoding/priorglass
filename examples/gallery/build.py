@@ -23,7 +23,7 @@ OUTPUT = Path(__file__).resolve().parents[2] / "reports" / "gallery"
 
 def sample(model, entry):
     with model:
-        if entry == "coal-disasters":
+        if entry in {"coal-disasters", "zero-inflated-poisson", "censored-normal"}:
             return None, "Model only"
         if entry == "stochastic-volatility":
             prior = pm.sample_prior_predictive(

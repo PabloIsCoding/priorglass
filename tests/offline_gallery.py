@@ -385,6 +385,36 @@ def inspect_volatility(page):
     expect(returns.get_by_text("Observed data", exact=True)).to_be_visible()
 
 
+def inspect_zero_inflated_poisson(page):
+    expect(page.locator("#static-view")).to_be_visible()
+    outcome = select_variable(page, "y_obs")
+    expect(outcome.get_by_text("al, ap", exact=True)).to_be_visible()
+    distribution = outcome.locator("section", has_text="Model distribution")
+    expect(distribution.locator("math")).to_contain_text("Structural-zero probability=sigmoid(ap)")
+    expect(distribution.locator("math")).to_contain_text("Poisson weight=1−sigmoid(ap)")
+    expect(distribution.locator("math")).to_contain_text("Poisson rate=exp(al)")
+    expect(distribution).to_contain_text("The Poisson component can also produce 0")
+    expect(outcome.locator(".summary-stats dd").first).to_have_text("8")
+    plot = outcome.locator(".js-plotly-plot")
+    assert plot.evaluate("el => el.data[0].y[el.data[0].x.indexOf(0)]") == 3
+
+
+def inspect_censored_normal(page):
+    expect(page.locator("#static-view")).to_be_visible()
+    outcome = select_variable(page, "obs")
+    expect(outcome.get_by_text("mu, sigma", exact=True)).to_be_visible()
+    distribution = outcome.locator("section", has_text="Model distribution")
+    expect(distribution.locator("math")).to_contain_text("Normal(μ=μ,σ=σ)")
+    expect(distribution.locator("math")).to_contain_text("Lower bound=−1")
+    expect(distribution.locator("math")).to_contain_text("Upper bound=1")
+    expect(distribution).to_contain_text("Values at or below the lower bound are recorded")
+    expect(distribution).to_contain_text("Values at or above the upper bound are recorded")
+    expect(distribution).to_contain_text("Values between the bounds are recorded unchanged")
+    for label, count in [("Count", "4"), ("At lower bound", "2"), ("At upper bound", "1")]:
+        term = outcome.locator(".summary-stats").get_by_text(label, exact=True)
+        expect(term.locator("xpath=following-sibling::dd[1]")).to_have_text(count)
+
+
 def test_moved_gallery_offline(tmp_path):
     gallery = tmp_path / "moved"
     copytree(
@@ -400,6 +430,8 @@ def test_moved_gallery_offline(tmp_path):
         "Multilevel radon regression": inspect_radon,
         "Coal mine disasters": inspect_disasters,
         "Stochastic volatility": inspect_volatility,
+        "Zero-inflated Poisson": inspect_zero_inflated_poisson,
+        "Censored Normal": inspect_censored_normal,
     }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()

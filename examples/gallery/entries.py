@@ -68,4 +68,22 @@ ENTRIES = {
         "with 8 degrees of freedom and baseline scale 0.01. The report names "
         "exp_volatility to show the Student-t scale separately from log-volatility.",
     ),
+    "zero-inflated-poisson": Entry(
+        "Zero-inflated Poisson",
+        models.zero_inflated_poisson,
+        "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
+        "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_11.ipynb",
+        "Statistical Rethinking with Python and PyMC3 · Chapter 11 · Model m11_4 (Code 11.22)",
+        "PyMC 5 adaptation with the original priors and inline sigmoid and exponential. "
+        "Eight synthetic counts include three recorded zeros.",
+    ),
+    "censored-normal": Entry(
+        "Censored Normal",
+        models.censored_normal,
+        "https://www.pymc.io/projects/examples/en/latest/survival_analysis/"
+        "censored_data.html#model-2-unimputed-censored-model-of-censored-data",
+        "PyMC Examples · Censored Data Models · Model 2 · April 25, 2026 revision",
+        "PyMC 5 adaptation with four synthetic recorded values (−1, −1, 0.3, 1) "
+        "and censoring bounds −1 and 1. The prior scales follow the tutorial's bound spacing.",
+    ),
 }

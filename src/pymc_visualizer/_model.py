@@ -5,10 +5,14 @@ import operator
 import statistics
 
 import numpy as np
+from pymc.distributions import mixture
+from pymc.distributions.censored import CensoredRV
+from pymc.distributions.distribution import DiracDeltaRV
 from pymc.distributions.timeseries import RandomWalkRV
 from pytensor.graph import ancestors
 from pytensor.raise_op import Assert
 from pytensor.scalar.basic import Cast, ScalarConstant, Second, Sub
+from pytensor.tensor.basic import Join, MakeVector
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.random import basic as random_ops
 from pytensor.tensor.random.op import RandomVariable
@@ -18,6 +22,9 @@ from pytensor.tensor.variable import TensorConstant
 from ._expressions import expression_text, inspect_expression, without_padding
 from ._prior import model_chart
 from ._shapes import ModelShapes, stored_array, vector_entry
+
+# PyMC 5.23 calls the same mixture operator MarginalMixtureRV.
+_MIXTURE_RV = getattr(mixture, "MixtureRV", None) or mixture.MarginalMixtureRV
 
 _PARAMETER_NAMES = {
     random_ops.BernoulliRV: ("p",),
@@ -75,13 +82,7 @@ def _dist_params(node):
         return None
 
 
-def _describe_parameters(op, params, refs, names, constants, *, nested=False):
-    parameter_names = _WALK_COMPONENT_PARAMETER_NAMES if nested else _PARAMETER_NAMES
-    labels = parameter_names.get(type(op), ())
-    # An unfamiliar operator signature can still expose its inputs positionally.
-    if len(labels) != len(params):
-        label = "Operator parameter" if nested else "Parameter"
-        labels = [f"{label} {index}" for index in range(1, len(params) + 1)]
+def _named_parameters(labels, params, refs, names, constants):
     parameters = []
     for label, param in zip(labels, params, strict=True):
         tree, note = inspect_expression(param, refs, constants)
@@ -95,13 +96,35 @@ def _describe_parameters(op, params, refs, names, constants, *, nested=False):
     return parameters
 
 
+def _describe_parameters(op, params, refs, names, constants, *, nested=False):
+    parameter_names = _WALK_COMPONENT_PARAMETER_NAMES if nested else _PARAMETER_NAMES
+    labels = parameter_names.get(type(op), ())
+    # An unfamiliar operator signature can still expose its inputs positionally.
+    if len(labels) != len(params):
+        label = "Operator parameter" if nested else "Parameter"
+        labels = [f"{label} {index}" for index in range(1, len(params) + 1)]
+    return _named_parameters(labels, params, refs, names, constants)
+
+
+def _distribution_component(label, family, parameters):
+    component = {"name": label, "expression": family, "distribution": {"family": family}}
+    if parameters is None:
+        component["note"] = "Parameter expressions unavailable"
+        return component
+    component["distribution"]["parameters"] = parameters
+    args = [f"{param['name']}={param['expression'] or '?'}" for param in parameters]
+    component["expression"] = f"{family}({', '.join(args)})"
+    notes = [f"{param['name']}: {param['note']}" for param in parameters if "note" in param]
+    if notes:
+        component["note"] = " ".join(notes)
+    return component
+
+
 def _walk_component(label, var, refs, names):
     node = var.owner
     family = type(node.op).__name__.removesuffix("RV")
-    component = {"name": label, "expression": family, "distribution": {"family": family}}
     if (raw_params := _dist_params(node)) is None:
-        component["note"] = "Parameter expressions unavailable"
-        return component
+        return _distribution_component(label, family, None)
 
     shape = var.type.shape
     if isinstance(node.op, RandomVariable):
@@ -126,13 +149,7 @@ def _walk_component(label, var, refs, names):
             # MvNormal broadcasts the mean against the covariance before it builds the RV.
             params = (mean.owner.inputs[1], cov)
     parameters = _describe_parameters(node.op, params, refs, names, None, nested=True)
-    component["distribution"]["parameters"] = parameters
-    args = [f"{param['name']}={param['expression'] or '?'}" for param in parameters]
-    component["expression"] = f"{family}({', '.join(args)})"
-    notes = [f"{param['name']}: {param['note']}" for param in parameters if "note" in param]
-    if notes:
-        component["note"] = " ".join(notes)
-    return component
+    return _distribution_component(label, family, parameters)
 
 
 def _walk_step_count(steps, refs):
@@ -214,6 +231,121 @@ def _walk_distribution(var, shape, refs, names):
     return {"family": "RandomWalk", "parameters": parameters}
 
 
+def _literal_equals(var, value):
+    return isinstance(var, TensorConstant) and var.ndim == 0 and var.data.item() == value
+
+
+def _one_minus_operand(var, refs):
+    if var in refs or not var.owner:
+        return None
+    op = var.owner.op
+    if isinstance(op, Elemwise) and isinstance(op.scalar_op, Sub):
+        left, right = var.owner.inputs
+        if _literal_equals(without_padding(left, refs), 1):
+            return right
+    return None
+
+
+def _stacked_weights(weights, refs):
+    if weights in refs or (node := weights.owner) is None:
+        return None
+    if isinstance(node.op, MakeVector) and len(node.inputs) == 2:
+        return tuple(node.inputs)
+    if isinstance(node.op, Join) and len(node.inputs) == 3:
+        axis, *padded = node.inputs
+        if not (_literal_equals(axis, weights.ndim - 1) or _literal_equals(axis, -1)):
+            return None
+        # Stacking batched probabilities appends a singleton mixture axis to each input.
+        order = (*range(weights.ndim - 1), "x")
+        if all(
+            part not in refs
+            and part.owner
+            and isinstance(part.owner.op, DimShuffle)
+            and tuple(part.owner.op.new_order) == order
+            for part in padded
+        ):
+            return tuple(part.owner.inputs[0] for part in padded)
+    return None
+
+
+def _zero_inflated_poisson(params, shape, refs, names, constants):
+    if len(params) != 3:
+        return None
+    weights, zero, poisson = params
+    if (
+        type(zero.owner.op) is not DiracDeltaRV
+        or type(poisson.owner.op) is not random_ops.PoissonRV
+    ):
+        return None
+    (point,) = zero.owner.op.dist_params(zero.owner)
+    if not _literal_equals(without_padding(point, refs), 0):
+        return None
+    if (components := _stacked_weights(weights, refs)) is None:
+        return None
+    zero_weight, poisson_weight = components
+    if _one_minus_operand(zero_weight, refs) is not poisson_weight:
+        return None
+    zero_probability = _one_minus_operand(poisson_weight, refs)
+    if zero_probability is not None:
+        zero_weight = zero_probability
+    (rate,) = _equation_parameters(
+        poisson.owner.op, poisson.owner.op.dist_params(poisson.owner), refs, shape
+    )
+    return {
+        "family": "ZeroInflatedPoisson",
+        "parameters": _named_parameters(
+            ("Structural-zero probability", "Poisson weight", "Poisson rate"),
+            (zero_weight, poisson_weight, rate),
+            refs,
+            names,
+            constants,
+        ),
+        "explanation": (
+            "The structural-zero component always produces 0. The Poisson component can also "
+            "produce 0, with probability exp(−rate) within that component."
+        ),
+    }
+
+
+def _censored_distribution(params, shape, refs, names, constants):
+    base, lower, upper = params
+    node = base.owner
+    op = node.op
+    family = type(op).__name__.removesuffix("RV")
+    base_parameters = None
+    if (raw_params := _dist_params(node)) is not None:
+        base_parameters = _describe_parameters(
+            op,
+            _equation_parameters(op, raw_params, refs, shape),
+            refs,
+            names,
+            constants,
+            nested=True,
+        )
+
+    lower_active = not _literal_equals(lower, -np.inf)
+    upper_active = not _literal_equals(upper, np.inf)
+    explanation = []
+    if lower_active:
+        explanation.append("Values at or below the lower bound are recorded at that bound.")
+    if upper_active:
+        explanation.append("Values at or above the upper bound are recorded at that bound.")
+    if lower_active and upper_active:
+        explanation.append("Values between the bounds are recorded unchanged.")
+    elif lower_active or upper_active:
+        explanation.append("Other values are recorded unchanged.")
+    return {
+        "family": "Censored",
+        "parameters": [
+            _distribution_component("Base distribution", family, base_parameters),
+            *_named_parameters(
+                ("Lower bound", "Upper bound"), (lower, upper), refs, names, constants
+            ),
+        ],
+        "explanation": " ".join(explanation),
+    }
+
+
 def _distribution(var, refs, names, root, shape, dims, coords, constants, describe_axis):
     node = var.owner
     if node is None:
@@ -222,7 +354,10 @@ def _distribution(var, refs, names, root, shape, dims, coords, constants, descri
     family = type(op).__name__.removesuffix("RV")
     if (raw_params := _dist_params(node)) is None:
         return {"family": family, "parameters": None}, None
-    params = _equation_parameters(op, raw_params, refs, shape)
+    if type(op) is CensoredRV and np.dtype(var.dtype).kind == "f":
+        _, lower, upper = raw_params
+        # A density-only chart would plot the probability at finite bounds on the wrong scale.
+        root = root and _literal_equals(lower, -np.inf) and _literal_equals(upper, np.inf)
     chart = (
         model_chart(
             var, [without_padding(arg, refs) for arg in raw_params], dims, coords, describe_axis
@@ -230,6 +365,12 @@ def _distribution(var, refs, names, root, shape, dims, coords, constants, descri
         if root
         else None
     )
+    if type(op) is CensoredRV:
+        return _censored_distribution(raw_params, shape, refs, names, constants), chart
+    if type(op) is _MIXTURE_RV:
+        if distribution := _zero_inflated_poisson(raw_params, shape, refs, names, constants):
+            return distribution, chart
+    params = _equation_parameters(op, raw_params, refs, shape)
     parameters = _describe_parameters(op, params, refs, names, constants)
     return {"family": family, "parameters": parameters}, chart
 
@@ -283,12 +424,18 @@ def data_array(var):
     return values.astype(var.dtype, copy=False) if cast and values is not None else values
 
 
-def _data_details(var, include_summary):
-    if (values := data_array(var)) is None:
-        return None, None
-    if not include_summary:
-        return values.shape, None
-    return values.shape, _numeric_summary(values)
+def _censoring_counts(values, bounds):
+    counts = {}
+    for label, bound in zip(("lower", "upper"), bounds, strict=True):
+        limit = stored_array(bound)
+        if limit is None or not np.isfinite(limit).any():
+            continue
+        try:
+            limit = np.broadcast_to(limit, values.shape)
+        except ValueError:
+            continue
+        counts[label] = int(np.count_nonzero(np.isfinite(limit) & (values == limit)))
+    return counts
 
 
 def describe_model(model, max_values, constants, describe_axis):
@@ -336,8 +483,14 @@ def describe_model(model, max_values, constants, describe_axis):
         }
         edges.extend({"source": ids[parent], "target": ids[name]} for parent in sorted(parents))
         shape, summary = None, None
-        if role in {"Observed", "Data"}:
-            shape, summary = _data_details(data_var, include_summary=max_values > 0)
+        if role in {"Observed", "Data"} and (values := data_array(data_var)) is not None:
+            shape = values.shape
+            if max_values > 0:
+                summary = _numeric_summary(values)
+                if summary is not None and role == "Observed" and type(var.owner.op) is CensoredRV:
+                    _, *bounds = var.owner.inputs
+                    if counts := _censoring_counts(values, bounds):
+                        summary["censoring"] = counts
         if shape is None and (static_shape := getattr(var.type, "shape", None)) is not None:
             shape = list(static_shape)
             for index, dim in enumerate(dims[: len(shape)]):

@@ -394,6 +394,10 @@ function showDataSummary(node) {
     description(section("Summary statistics"), [
       ["Count", stats.count.toLocaleString()],
       ...(stats.excluded ? [["Non-finite", stats.excluded.toLocaleString()]] : []),
+      ...["lower", "upper"].flatMap(bound => {
+        const count = summary.censoring?.[bound];
+        return count == null ? [] : [[`At ${bound} bound`, count.toLocaleString()]];
+      }),
       ...metrics.map(([label, value]) => [label, number(value)]),
     ], "summary-stats");
   }
@@ -425,7 +429,7 @@ function mathDistributionValue(parameter) {
 
 function showDistribution(node, parents) {
   const panel = section("Model distribution");
-  const { family, parameters } = node.distribution;
+  const { family, parameters, explanation } = node.distribution;
   if (parameters?.length && parameters.every(parameter => !parameter.name.startsWith("Parameter "))) {
     const nodeLabel = equationNames.get(node.id);
     const statement = args => mathRow(
@@ -452,6 +456,7 @@ function showDistribution(node, parents) {
         ];
       },
     );
+    if (explanation) append(panel, "p", explanation);
     const limitations = parameters.filter(parameter => parameter.note);
     if (limitations.length) {
       description(panel, limitations.map(parameter => [parameter.name, parameter.note]));

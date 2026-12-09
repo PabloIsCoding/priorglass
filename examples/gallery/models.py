@@ -88,3 +88,25 @@ def stochastic_volatility():
         pm.StudentT("returns", nu=nu, lam=np.exp(-2 * volatility), observed=observed, dims="time")
         pm.Deterministic("exp_volatility", pm.math.exp(volatility), dims="time")
     return model, observed
+
+
+def zero_inflated_poisson():
+    observed = np.array([0, 0, 1, 2, 2, 3, 4, 0])
+    with pm.Model() as model:
+        ap = pm.Normal("ap", 0, 1)
+        al = pm.Normal("al", 0, 10)
+        pm.ZeroInflatedPoisson(
+            "y_obs", psi=1 - pm.math.sigmoid(ap), mu=pm.math.exp(al), observed=observed
+        )
+    return model, observed
+
+
+def censored_normal():
+    observed = np.array([-1, -1, 0.3, 1])
+    lower, upper = -1, 1
+    scale = (upper - lower) / 2
+    with pm.Model() as model:
+        mu = pm.Normal("mu", 0, scale)
+        sigma = pm.HalfNormal("sigma", scale)
+        pm.Censored("obs", pm.Normal.dist(mu, sigma), lower=lower, upper=upper, observed=observed)
+    return model, observed

@@ -19,6 +19,78 @@ def payload(report):
     return json.loads(match[1])
 
 
+@pytest.mark.parametrize("batched", [False, True])
+def test_zero_inflated_poisson_displays_component_weights_before_fitting(tmp_path, batched):
+    with pm.Model() as model:
+        ap = pm.Normal("ap", shape=4 if batched else None)
+        al = pm.Normal("al")
+        pm.ZeroInflatedPoisson(
+            "counts", psi=1 - pm.math.sigmoid(ap), mu=pt.exp(al), observed=[0, 0, 1, 3]
+        )
+        pm.Mixture("other", w=[0.25, 0.75], comp_dists=[pm.DiracDelta.dist(1), pm.Poisson.dist(2)])
+    report = payload(export_html(model, tmp_path / "counts.html").read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    counts = nodes["counts"]
+    assert counts["summary"]["stats"]["count"] == 4
+    assert {edge["source"] for edge in report["edges"] if edge["target"] == counts["id"]} == {
+        nodes["al"]["id"],
+        nodes["ap"]["id"],
+    }
+    distribution = counts["distribution"]
+    assert distribution["family"] == "ZeroInflatedPoisson"
+    structural_zero, weight, rate = distribution["parameters"]
+    probability = {"op": "sigmoid", "args": [{"op": "ref", "id": nodes["ap"]["id"]}]}
+    assert structural_zero["tree"] == probability
+    assert weight["tree"] == {"op": "sub", "args": [{"op": "literal", "text": "1"}, probability]}
+    assert rate["tree"] == {"op": "exp", "args": [{"op": "ref", "id": nodes["al"]["id"]}]}
+    assert "Mixture" in nodes["other"]["distribution"]["family"]
+
+
+def test_zero_inflated_poisson_model_mass_and_observed_zeros(tmp_path):
+    with pm.Model() as model:
+        pm.ZeroInflatedPoisson("counts", psi=0.75, mu=2, observed=[0, 0, 1])
+    report = payload(export_html(model, tmp_path / "counts.html").read_text())
+    (counts,) = report["nodes"]
+    mass = counts["chart"]
+    assert mass["kind"] == "mass"
+    assert mass["y"][mass["x"].index(0)] == pytest.approx(0.25 + 0.75 * np.exp(-2))
+    histogram = counts["summary"]["histogram"]
+    assert histogram["y"][histogram["x"].index(0)] == 2
+
+
+def test_censored_normal_describes_bounds_and_counts_recorded_values(tmp_path):
+    with pm.Model() as model:
+        mu = pm.Normal("mu")
+        sigma = pm.HalfNormal("sigma")
+        pm.Censored("obs", pm.Normal.dist(mu, sigma), lower=-1, upper=1, observed=[-1, -1, 0.3, 1])
+        limits = pm.Data("limits", [0.0, 1.0, 2.0])
+        pm.Censored("one_sided", pm.Normal.dist(), upper=limits, observed=[-1, 1, 2])
+        pm.Censored("fixed", pm.Normal.dist(), lower=-1, upper=1, observed=[-1, 0, 1])
+    report = payload(export_html(model, tmp_path / "censored.html").read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    obs = nodes["obs"]
+    assert {edge["source"] for edge in report["edges"] if edge["target"] == obs["id"]} == {
+        nodes["mu"]["id"],
+        nodes["sigma"]["id"],
+    }
+    assert obs["summary"]["stats"]["count"] == 4
+    assert obs["summary"]["censoring"] == {"lower": 2, "upper": 1}
+    distribution = obs["distribution"]
+    assert distribution["family"] == "Censored"
+    base, lower, upper = distribution["parameters"]
+    assert base["expression"] == "Normal(mu=mu, sigma=sigma)"
+    assert (lower["name"], lower["expression"]) == ("Lower bound", "-1")
+    assert (upper["name"], upper["expression"]) == ("Upper bound", "1")
+    assert nodes["one_sided"]["summary"]["censoring"] == {"upper": 2}
+    assert nodes["one_sided"]["distribution"]["parameters"][-1]["expression"] == "limits"
+    assert nodes["fixed"]["chart"] is None
+
+    hidden = payload(export_html(model, tmp_path / "hidden.html", max_values=0).read_text())
+    hidden_obs = next(node for node in hidden["nodes"] if node["name"] == "obs")
+    assert hidden_obs["summary"] is None
+    assert hidden_obs["distribution"] == distribution
+
+
 def test_random_walk_distributions_before_sampling(tmp_path):
     with pm.Model(coords={"time": range(6)}) as model:
         step_size = pm.Exponential("step_size", 10)
