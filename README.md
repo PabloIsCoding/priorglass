@@ -97,7 +97,7 @@ Give a range for each data axis when using `max_values=0`. Set `include_predicti
 
 ### Gallery of PyMC examples
 
-After `uv sync --locked`, build the gallery and open `reports/gallery/index.html`. The inputs are bundled with the example builders. The index lists the tutorial sources, nodes to inspect, and results of the numerical checks.
+After development setup, build the gallery and open `reports/gallery/index.html`. The inputs are bundled with the example builders. The index lists the tutorial sources, nodes to inspect, and results of the numerical checks.
 
 ```sh
 uv run python examples/gallery/build.py
@@ -108,41 +108,52 @@ The second command regenerates just the radon report and updates its index entry
 
 In **Zero-inflated Poisson**, open `y_obs` to see the two ways a zero can arise. In **Censored Normal**, open `obs` to see how measurements outside the bounds are recorded. Both reports use synthetic observations and open before fitting.
 
-With the locked development dependencies, use `PYTENSOR_FLAGS=cxx=,mode=NUMBA` to build the gallery on systems without Python C headers.
-
 ## Development
 
-Use Python 3.12 or newer and [uv](https://docs.astral.sh/uv/getting-started/installation/). Run these commands from the repository root.
+Use Bash and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 to match CI. The checkout selects Python 3.12 via `.python-version`. Source the environment from the repository root in each new shell, including before running examples.
 
-```sh
-uv sync --locked
-uv run ruff check .
-uv run ruff format --check .
-uv run pytest
-uv build
+```bash
+source ./env.sh
+./bootstrap.sh
 ```
 
-The development environment lives in `.venv/`. The build produces a wheel and source archive in `dist/`. To export the example using the wheel in a fresh environment, run the following after building.
+Run the bootstrap on first setup and after dependency changes. It uses `uv.lock` to prepare the editable project in `.venv/` and the test dependencies in a separate `.cache/wheel-venv/`. It installs the matching Playwright Chromium headless shell and FFmpeg. Repeating the bootstrap reuses installed packages and browser binaries.
 
-```sh
-uv run --isolated --no-project --with dist/*.whl python -I examples/linear_regression.py
+`env.sh` keeps uv downloads and managed Python, Playwright browsers, PyTensor compiled modules, Matplotlib, Numba, ArviZ data, and temporary files under the checkout's ignored `.cache/`. It preserves existing `PYTENSOR_FLAGS`, including explicit compilation paths. The shell can be in any directory when sourcing the file by path.
+
+### Checks
+
+```bash
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked pytest
+uv build --offline
 ```
 
-Run the browser checks after building the wheel. They open standalone reports in offline Chromium and verify graph and keyboard interaction, equation layout, and the plain-text fallback. The check with 100,000 observations prints the report size and load time. CI runs the same checks.
+The build produces a wheel and source archive in `dist/`. Install the freshly built wheel into the separate test environment after each build or bootstrap. If `dist/` contains multiple versions, pass the path to the wheel you just built.
 
-```sh
-uv run --no-project --with-requirements tests/browser-requirements.txt \
-  playwright install --only-shell chromium
-uv run --isolated --no-project --with dist/*.whl --with pytest \
-  --with-requirements tests/browser-requirements.txt python -I -m pytest -s tests/offline_report.py
+```bash
+wheel_python=.cache/wheel-venv/bin/python
+uv pip install --offline --python "$wheel_python" --reinstall-package pymc-visualizer dist/*.whl
+"$wheel_python" -I examples/linear_regression.py
+"$wheel_python" -I -m pytest -s tests/offline_report.py
 ```
+
+The example writes `reports/linear_regression.html`. The browser tests open standalone reports in offline Chromium and verify graph and keyboard interaction, equation layout, and the plain-text fallback. The check with 100,000 observations prints the report size and load time. CI runs the same checks.
+
+To regenerate and verify the full gallery using the installed wheel, run the following in the same shell.
+
+```bash
+"$wheel_python" examples/gallery/build.py
+"$wheel_python" -I -m pytest tests/offline_gallery.py
+```
+
+On systems without Python C headers, you can select the Numba backend for the gallery build alone by prefixing its command with `PYTENSOR_FLAGS="${PYTENSOR_FLAGS:+$PYTENSOR_FLAGS,}cxx=,mode=NUMBA"`.
+
+### Sandbox permissions and system packages
+
+- **Downloads.** A cold bootstrap or dependency update needs network access to the Python package index, package files, the Playwright CDN, and potentially a uv-managed Python distribution. Approve network access for that operation if your sandbox blocks it. Once populated, the checkout supports `UV_OFFLINE=1 ./bootstrap.sh` and the checks above with the network disconnected. Ad hoc `uv run --isolated --no-project --with` environments can still need registry metadata to resolve their own dependencies.
+- **Chromium launch.** Some Linux sandboxes block the local socket operations Chromium needs at startup. If Chromium exits with `Operation not permitted`, run just the browser test command on an approved runner that permits Chromium. The reports still open offline.
+- **System packages.** For native PyTensor compilation, provide a C++ toolchain and headers matching the selected Python. On Debian/Ubuntu with system Python 3.12, install `build-essential` and `python3.12-dev` manually if missing. For missing Chromium libraries or fonts on a supported Linux host, run `uv run --locked playwright install-deps --dry-run chromium-headless-shell` to list the distribution packages for your administrator to install. Bootstrap only installs workspace dependencies.
 
 Package sources live in `src/pymc_visualizer/` and tests in `tests/`. See the [contributor guidance](AGENTS.md) for conventions.
-
-To check the gallery with the installed wheel and offline Chromium, run these after building the wheel and installing Chromium as above.
-
-```sh
-uv run --isolated --no-project --with dist/*.whl python examples/gallery/build.py
-uv run --isolated --no-project --with dist/*.whl --with pytest \
-  --with-requirements tests/browser-requirements.txt python -I -m pytest tests/offline_gallery.py
-```

@@ -3,7 +3,9 @@
 import json
 import re
 from datetime import date, datetime, timedelta
+from importlib.metadata import distribution
 from itertools import pairwise
+from pathlib import Path
 from uuid import UUID
 
 import arviz as az
@@ -15,8 +17,14 @@ import xarray as xr
 from playwright.sync_api import expect, sync_playwright
 from quickjs import Context
 
+import pymc_visualizer
 from pymc_visualizer import export_html
 from pymc_visualizer._layout import _layout_script
+
+
+def test_exporter_loaded_from_installed_wheel():
+    installed = distribution("pymc-visualizer").locate_file("pymc_visualizer/__init__.py")
+    assert Path(pymc_visualizer.__file__).resolve() == installed.resolve()
 
 
 def open_variable(page, name):

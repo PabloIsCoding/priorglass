@@ -18,7 +18,8 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.11"]
+# Keep the Playwright pin in sync with tests/browser-requirements.txt for standalone uv runs.
+dev = ["playwright==1.65.3", "pytest>=8", "ruff>=0.11"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

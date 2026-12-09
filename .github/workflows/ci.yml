@@ -13,19 +13,20 @@ jobs:
       - uses: astral-sh/setup-uv@v7
         with:
           version: "0.13.13"
-      - run: uv sync --locked
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pytest
-      - run: uv build
-      - name: Export a report using the built wheel
-        run: uv run --isolated --no-project --with dist/*.whl python -I examples/linear_regression.py
-      - name: Install Chromium for offline report testing
-        run: >-
-          uv run --no-project --with-requirements tests/browser-requirements.txt
-          playwright install --with-deps --only-shell chromium
-      - name: Verify the report from the built wheel in offline Chromium
-        run: >-
-          uv run --isolated --no-project --with dist/*.whl --with pytest
-          --with-requirements tests/browser-requirements.txt
-          python -I -m pytest -s tests/offline_report.py
+          cache-local-path: ${{ github.workspace }}/.cache/uv
+      - name: Prepare development and wheel-test environments
+        run: ./bootstrap.sh
+      - name: Check the source checkout and build distributions
+        run: |
+          source ./env.sh
+          uv run --locked ruff check .
+          uv run --locked ruff format --check .
+          uv run --locked pytest
+          uv build --offline
+      - name: Verify the installed wheel in offline Chromium
+        run: |
+          source ./env.sh
+          wheel_python=.cache/wheel-venv/bin/python
+          uv pip install --offline --python "$wheel_python" --reinstall-package pymc-visualizer dist/*.whl
+          "$wheel_python" -I examples/linear_regression.py
+          "$wheel_python" -I -m pytest -s tests/offline_report.py
