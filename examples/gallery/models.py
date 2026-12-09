@@ -202,3 +202,80 @@ def trolley_draws(model):
         response=[7, 2, 5, 1, 6, 3, 4],
     ).transpose("chain", "draw", "response", "scenario", "cumulative boundary", "cutpoint")
     return idata
+
+
+def measurement_error():
+    observed = {
+        "mar_obs": np.array([5.4, 8.0, 9.8]),
+        "div_obs": np.array([7.5, 9.4, 11.6]),
+    }
+    with pm.Model(coords={"region": ["Coast", "Central", "Highlands"]}) as model:
+        age = pm.Data("A", [27.0, 25.0, 22.0], dims="region")
+        mar_sd = pm.Data("mar_sd", [0.2, 0.45, 0.6], dims="region")
+        div_sd = pm.Data("div_sd", [0.3, 0.7, 0.9], dims="region")
+        sigma = pm.HalfCauchy("sigma", 2.5)
+        a = pm.Normal("a", 0, 10)
+        bA = pm.Normal("bA", 0, 10)
+        bR = pm.Normal("bR", 0, 10)
+        mar_est = pm.Flat("mar_est", dims="region", initval=observed["mar_obs"])
+        div_est = pm.Normal(
+            "div_est",
+            a + bA * age + bR * mar_est,
+            sigma,
+            dims="region",
+            initval=observed["div_obs"],
+        )
+        pm.Normal("div_obs", div_est, div_sd, observed=observed["div_obs"], dims="region")
+        pm.Normal("mar_obs", mar_est, mar_sd, observed=observed["mar_obs"], dims="region")
+    return model, observed
+
+
+def measurement_draws(model):
+    idata = from_dict(
+        posterior={
+            "mar_est": [[[5.1, 7.2, 9.3], [5.3, 7.5, 9.5]]],
+            "div_est": [[[7.7, 9.1, 11.3], [7.6, 9.2, 11.4]]],
+        },
+        coords=model.coords,
+        dims={"mar_est": ["region"], "div_est": ["region"]},
+    )
+    idata.posterior = idata.posterior.sel(region=["Highlands", "Coast", "Central"])
+    return idata
+
+
+def cafe_waiting_times():
+    observed = np.array([4.3, 3.1, 4.7, 3.4, 8.2, 10.4, 8.7, 11.1])
+    coords = {
+        "café": ["Harbor", "Market"],
+        "coefficient": ["Intercept", "Afternoon slope"],
+        "visit": range(len(observed)),
+    }
+    with pm.Model(coords=coords) as model:
+        cafe_idx = pm.Data("cafe_idx", [0] * 4 + [1] * 4, dims="visit")
+        afternoon = pm.Data("afternoon", [0, 1] * 4, dims="visit")
+        packed = pm.LKJCholeskyCov(
+            "chol_cov", n=2, eta=2, sd_dist=pm.HalfCauchy.dist(beta=2), compute_corr=False
+        )
+        chol = pm.Deterministic("chol", pm.expand_packed_triangular(2, packed))
+        sigma_cafe = pm.Deterministic(
+            "sigma_cafe", pt.sqrt(pt.sum(chol**2, axis=1)), dims="coefficient"
+        )
+        pm.Deterministic(
+            "Rho", pt.sum(chol[0] * chol[1], keepdims=True) / (sigma_cafe[0] * sigma_cafe[1])
+        )
+        ab = pm.Normal("ab", mu=0, sigma=10, dims="coefficient")
+        ab_cafe = pm.MvNormal("ab_cafe", mu=ab, chol=chol, dims=("café", "coefficient"))
+        mu = ab_cafe[:, 0][cafe_idx] + ab_cafe[:, 1][cafe_idx] * afternoon
+        sigma = pm.HalfCauchy("sigma", beta=2)
+        pm.Normal("wait", mu=mu, sigma=sigma, observed=observed, dims="visit")
+    return model, observed
+
+
+def cafe_draws(model):
+    idata = from_dict(
+        posterior={"ab_cafe": [[[[4.5, -1.25], [8.5, 2.25]]]]},
+        coords=model.coords,
+        dims={"ab_cafe": ["café", "coefficient"]},
+    )
+    idata.posterior = idata.posterior.transpose("chain", "draw", "coefficient", "café")
+    return idata

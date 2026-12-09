@@ -122,4 +122,27 @@ ENTRIES = {
         "category probabilities p. Response labels 1–7 map to Categorical indices 0–6.",
         models.trolley_draws,
     ),
+    "measurement-error": Entry(
+        "Measurement error in marriage and divorce rates",
+        models.measurement_error,
+        "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
+        "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_14.ipynb",
+        "Statistical Rethinking with Python and PyMC3 · Chapter 14 · Model m_14_2 (Code 14.5)",
+        "PyMC 5 adaptation with the original priors and both measurement likelihoods. "
+        "Uses synthetic values for three regions and names age, both standard error vectors, "
+        "and the region dimension. As in the original, both latent vectors start at the "
+        "recorded values for fitting.",
+        models.measurement_draws,
+    ),
+    "cafe-waiting-times": Entry(
+        "Café waiting times",
+        models.cafe_waiting_times,
+        "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
+        "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_13.ipynb",
+        "Statistical Rethinking with Python and PyMC3 · Chapter 13 · Model m_13_1 (Code 13.12)",
+        "PyMC 5 adaptation with eight synthetic visits across two cafés. Names the café, "
+        "coefficient, and visit axes and saves the expanded Cholesky factor as chol. "
+        "Computes the original standard deviations and correlation from the Cholesky rows.",
+        models.cafe_draws,
+    ),
 }

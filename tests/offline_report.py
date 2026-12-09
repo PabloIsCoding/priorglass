@@ -44,6 +44,39 @@ def assert_graph_fits(graph):
     }""")
 
 
+def test_offline_measurement_pairs_positional_errors_with_each_draw_source(tmp_path):
+    with pm.Model(coords={"region": ["West", "East"]}) as model:
+        latent = pm.Normal("latent", dims="region")
+        errors = pm.Data("errors", [0.25, 0.75])
+        pm.Normal("reading", latent, errors, observed=[6, 9], dims="region")
+    draws = az.from_dict(
+        prior={"latent": [[[1, 2]]]},
+        posterior={"latent": [[[7, 8]]]},
+        coords=model.coords,
+        dims={"latent": ["region"]},
+    )
+    draws.prior = draws.prior.isel(region=[1, 0])
+    report = export_html(
+        model, tmp_path / "reading.html", idata=draws, include_observed_points=True
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "reading")
+        panel = inspector.locator("section", has_text="Measurement by region")
+        panel.get_by_role("combobox", name="region").select_option(label="East")
+        views = page.get_by_role("group", name="Model view")
+        for view, source, estimate in [
+            ("After fitting", "Posterior", "8"),
+            ("Before fitting", "Prior", "2"),
+        ]:
+            views.get_by_role("button", name=view).click()
+            expect(panel.locator("dd")).to_have_text(["9", "0.75", estimate])
+            expect(panel.get_by_role("status")).to_have_text(f"{source} draw 1 of 1 retained")
+        browser.close()
+
+
 def test_offline_categorical_prior_fallback_in_a_fitted_graph(tmp_path):
     coords = {"site": ["South", "North"], "species": ["oak", "pine"]}
     with pm.Model(coords=coords) as model:

@@ -33,6 +33,30 @@ def plot(relationships, ids, name):
     return relationships["plots"][target(relationships, ids, name)["plot"]]
 
 
+def test_grouped_matrix_indexes_both_columns_in_model_order(tmp_path):
+    with pm.Model(coords={"site": ["East", "West"], "coefficient": ["a", "b"]}) as model:
+        site = pm.Data("site_idx", [0, 1, 0, 1])
+        afternoon = pm.Data("afternoon", [0, 0, 1, 1])
+        effects = pm.Normal("effects", dims=("site", "coefficient"))
+        pm.Normal("y", effects[site, 0] + effects[:, -1][site] * afternoon, observed=[2, 3, 1, 7])
+    idata = az.from_dict(
+        posterior={"effects": [[[[2, -1], [3, 4]]]]},
+        coords=model.coords,
+        dims={"effects": ["site", "coefficient"]},
+    )
+    idata.posterior = idata.posterior.sel(site=["West", "East"], coefficient=["b", "a"]).transpose(
+        "chain", "draw", "coefficient", "site"
+    )
+    _, relationships, ids = report_data(model, tmp_path, idata=idata)
+    means = plot(relationships, ids, "y")
+    assert means["groups"]["values"] == ["East", "West"]
+    assert means["sources"]["posterior"]["values"] == [[[2, 1], [3, 7]]]
+
+    idata.posterior = idata.posterior.assign_coords(coefficient=["b", "b"])
+    _, relationships, ids = report_data(model, tmp_path, idata=idata)
+    assert not plot(relationships, ids, "y")["sources"]
+
+
 def test_scalar_functions_use_joint_draws_recompute_dependencies_and_share_grids(tmp_path):
     with pm.Model() as model:
         x = pm.Data("x", [0.0, 1.0, 2.0])

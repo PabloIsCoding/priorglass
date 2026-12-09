@@ -1,8 +1,8 @@
 # Roadmap
 
-Milestones 1–15 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes ten reports based on PyMC tutorials and Statistical Rethinking.
+Milestones 1–16 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes twelve reports based on PyMC tutorials and Statistical Rethinking.
 
-**Next up is [milestone 16, measurement error and correlated group effects](#16-inspect-measurement-error-and-correlated-group-effects).** Milestones 17 and 18 cover Gaussian processes and models with external calculations.
+**Next up is [milestone 17, explicit and marginalized Gaussian processes](#17-follow-explicit-and-marginalized-gaussian-processes).** Milestone 18 covers models with external calculations.
 
 ## Project history
 
@@ -23,6 +23,7 @@ Milestones 1–15 are complete. The [local gallery](#6-validate-the-visualizer-a
 | [13 · Readable equations](#13-make-equations-readable-in-the-inspector) | The inspector widens so readers can see both coal disaster rates and the switchpoint condition together. On phones, long formulas wrap and distribution parameters can appear on separate lines, with subscripts where their names overlap model variables. |
 | [14 · Zero-inflated and censored observations](#14-explain-zero-inflated-and-censored-observations) | Before fitting, readers can see both ways a zero arises in a zero-inflated Poisson model. For censored Normal observations, the inspector shows the base distribution, the recording bounds, and how many readings lie at each limit. |
 | [15 · Category probabilities and counts](#15-trace-category-probabilities-and-counts) | Readers can compare the same observed species totals in the explicit and marginalized forest models. The trolley inspector maps survey responses 1–7 to likelihood indices 0–6 and shows all seven probabilities for a selected scenario and draw. |
+| [16 · Measurement error and correlated group effects](#16-inspect-measurement-error-and-correlated-group-effects) | Readers can compare a region’s recorded measurement and standard error with its latent estimate from a selected draw. In the café report, they can trace the LKJ covariance prior to the paired intercept and slope that determine each café’s morning and afternoon means. |
 
 ## 1. Export one model end to end
 

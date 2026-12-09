@@ -15,6 +15,7 @@ from ._coordinates import describe_coordinates, describe_model_coordinates
 from ._draws import DrawAlignment, describe_draws, describe_forests
 from ._expressions import coefficient_feature_dims
 from ._layout import describe_layout
+from ._measurements import describe_measurements
 from ._model import describe_model
 from ._previews import describe_previews
 from ._relationships import describe_relationships
@@ -31,6 +32,7 @@ def _mark_fitted_nodes(nodes, draws, relationships):
         if (
             posterior.get("forest")
             or "posterior" in node.get("categories", {}).get("sources", {})
+            or "posterior" in node.get("measurements", {}).get("sources", {})
             or any(value is not None for row in posterior.get("values", []) for value in row)
             or any(
                 "posterior" in entry.get("predictive", {})
@@ -63,7 +65,7 @@ def export_html(
     or a (distribution variable, parameter) pair. Set `include_predictive`
     to embed matched predictor locations and predictive outcome summaries.
     Set `include_observed_points` to embed aligned observation rows for
-    supported relationship and ordered observation plots.
+    supported relationships, ordered observation plots, and measurement comparisons.
     Existing files at `path` are overwritten.
     """
     constants = {}
@@ -80,6 +82,10 @@ def export_html(
     alignment = DrawAlignment(model.coords, feature_dims)
     draws = describe_draws(description["nodes"], idata, max_draws, alignment, draw_axis)
     describe_categories(model, description["nodes"], draws, idata, alignment, model_axis)
+    if include_observed_points and max_values > 0:
+        describe_measurements(
+            model, description["nodes"], draws, idata, alignment, constants, model_axis
+        )
     if draws:
         description["draws"] = draws
     functions = describe_relationships(

@@ -301,6 +301,15 @@ function selectGraphLayout(input) {
     if (bestScore?.[0] !== 0 || bestScore[1] === 0) break;
     consider(dagreCandidate(sizes, edges, "network-simplex", rankGap + extra));
   }
+  // Dagre uses insertion order to resolve ties within ranks. Try the other
+  // order when the initial routes still meet or cross.
+  if (bestScore?.[0] === 0 && (bestScore[1] || bestScore[2])) {
+    const reversed = new Map([...sizes].reverse());
+    consider(dagreCandidate(reversed, edges, "network-simplex", rankGap));
+    if (bestScore[1] || bestScore[2]) {
+      consider(dagreCandidate(reversed, edges, "network-simplex", rankGap + 24));
+    }
+  }
   if (bestScore?.[0] === 0) return JSON.stringify(best);
 
   // Deep graphs can exhaust Dagre's stack. Keep the report usable with a directed

@@ -7,8 +7,9 @@ import statistics
 import numpy as np
 from pymc.distributions import mixture
 from pymc.distributions.censored import CensoredRV
+from pymc.distributions.continuous import FlatRV, HalfCauchy, HalfFlatRV
 from pymc.distributions.distribution import DiracDeltaRV
-from pymc.distributions.multivariate import DirichletMultinomialRV
+from pymc.distributions.multivariate import DirichletMultinomialRV, _LKJCholeskyCovRV
 from pymc.distributions.timeseries import RandomWalkRV
 from pymc.distributions.transforms import Ordered
 from pytensor.graph import ancestors
@@ -35,19 +36,20 @@ _PARAMETER_NAMES = {
     random_ops.CategoricalRV: ("p",),
     random_ops.DirichletRV: ("a",),
     DirichletMultinomialRV: ("n", "a"),
+    HalfCauchy.rv_type: ("beta",),
     random_ops.HalfNormalRV: ("loc", "sigma"),
     random_ops.LogNormalRV: ("mu", "sigma"),
     random_ops.MultinomialRV: ("n", "p"),
+    random_ops.MvNormalRV: ("mu", "cov"),
     random_ops.NormalRV: ("mu", "sigma"),
     random_ops.PoissonRV: ("mu",),
     random_ops.StudentTRV: ("nu", "mu", "sigma"),
     random_ops.UniformRV: ("lower", "upper"),
 }
 
-_WALK_COMPONENT_PARAMETER_NAMES = {
+_COMPONENT_PARAMETER_NAMES = {
     **_PARAMETER_NAMES,
     random_ops.ExponentialRV: ("scale",),
-    random_ops.MvNormalRV: ("mu", "cov"),
 }
 
 
@@ -104,8 +106,14 @@ def _named_parameters(labels, params, refs, names, constants):
 
 
 def _describe_parameters(op, params, refs, names, constants, *, nested=False):
-    parameter_names = _WALK_COMPONENT_PARAMETER_NAMES if nested else _PARAMETER_NAMES
+    parameter_names = _COMPONENT_PARAMETER_NAMES if nested else _PARAMETER_NAMES
     labels = parameter_names.get(type(op), ())
+    if type(op) is HalfCauchy.rv_type and len(params) == 2:
+        # Older PyMC versions pass a zero location to PyTensor's HalfCauchy.
+        if _literal_equals(without_padding(params[0], refs), 0):
+            params = params[1:]
+        else:
+            labels = ("loc", "beta")
     # An unfamiliar operator signature can still expose its inputs positionally.
     if len(labels) != len(params):
         label = "Operator parameter" if nested else "Parameter"
@@ -127,7 +135,29 @@ def _distribution_component(label, family, parameters):
     return component
 
 
-def _walk_component(label, var, refs, names):
+def _mvnormal_parameters(op, params, refs):
+    if type(op) is random_ops.MvNormalRV:
+        mean, cov = params
+        if (
+            mean not in refs
+            and mean.owner
+            and isinstance(mean_op := mean.owner.op, Elemwise)
+            and isinstance(mean_op.scalar_op, Second)
+        ):
+            # PyMC broadcasts the mean against the covariance before it builds the RV.
+            template, value = mean.owner.inputs
+            template = without_padding(template, refs)
+            if (
+                template not in refs
+                and template.owner
+                and isinstance(template.owner.op, Subtensor)
+                and without_padding(template.owner.inputs[0], refs) is cov
+            ):
+                return value, cov
+    return params
+
+
+def _describe_component(label, var, refs, names):
     node = var.owner
     family = type(node.op).__name__.removesuffix("RV")
     if (raw_params := _dist_params(node)) is None:
@@ -145,16 +175,7 @@ def _walk_component(label, var, refs, names):
         ]
         shape = shape[1:]
     params = _equation_parameters(node.op, raw_params, refs, shape)
-    if type(node.op) is random_ops.MvNormalRV:
-        mean, cov = params
-        if (
-            mean not in refs
-            and mean.owner
-            and isinstance(op := mean.owner.op, Elemwise)
-            and isinstance(op.scalar_op, Second)
-        ):
-            # MvNormal broadcasts the mean against the covariance before it builds the RV.
-            params = (mean.owner.inputs[1], cov)
+    params = _mvnormal_parameters(node.op, params, refs)
     parameters = _describe_parameters(node.op, params, refs, names, None, nested=True)
     return _distribution_component(label, family, parameters)
 
@@ -231,8 +252,8 @@ def _walk_distribution(var, shape, refs, names):
     axis = var.ndim - node.op.ndim_supp
     length_parameter = _walk_length(steps, shape[axis], refs, names)
     parameters = [
-        _walk_component("Initial value", initial, refs, names),
-        _walk_component("Increment", increment, refs, names),
+        _describe_component("Initial value", initial, refs, names),
+        _describe_component("Increment", increment, refs, names),
         length_parameter,
     ]
     return {"family": "RandomWalk", "parameters": parameters}
@@ -359,8 +380,29 @@ def _distribution(var, refs, names, root, shape, dims, coords, constants, descri
         return None, None
     op = node.op
     family = type(op).__name__.removesuffix("RV")
+    if isinstance(op, FlatRV | HalfFlatRV):
+        return {
+            "family": family,
+            "parameters": [],
+            "probability_note": f"{family} is an improper prior. Its density cannot be normalized.",
+        }, None
     if (raw_params := _dist_params(node)) is None:
         return {"family": family, "parameters": None}, None
+    if isinstance(op, _LKJCholeskyCovRV):
+        n, eta, sd = raw_params
+        return {
+            "family": "LKJCholeskyCov",
+            "parameters": [
+                *_named_parameters(("n", "eta"), (n, eta), refs, names, constants),
+                _describe_component("sd_dist", sd, refs, names),
+            ],
+            "explanation": (
+                "The LKJ prior governs the correlation matrix. The scale distribution governs "
+                "the marginal standard deviations. This variable stores the packed lower "
+                "Cholesky factor of the covariance matrix."
+            ),
+            "probability_note": "This joint covariance prior has no scalar probability plot.",
+        }, None
     if type(op) is CensoredRV and np.dtype(var.dtype).kind == "f":
         _, lower, upper = raw_params
         # A density-only chart would plot the probability at finite bounds on the wrong scale.
@@ -378,6 +420,7 @@ def _distribution(var, refs, names, root, shape, dims, coords, constants, descri
         if distribution := _zero_inflated_poisson(raw_params, shape, refs, names, constants):
             return distribution, chart
     params = _equation_parameters(op, raw_params, refs, shape)
+    params = _mvnormal_parameters(op, params, refs)
     parameters = _describe_parameters(op, params, refs, names, constants)
     return {"family": family, "parameters": parameters}, chart
 

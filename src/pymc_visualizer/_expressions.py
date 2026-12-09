@@ -9,6 +9,7 @@ from pytensor.tensor.blockwise import Blockwise
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.math import Dot, Sum
 from pytensor.tensor.subtensor import (
+    AdvancedIncSubtensor,
     AdvancedSubtensor,
     AdvancedSubtensor1,
     Subtensor,
@@ -142,6 +143,38 @@ def coefficient_feature_dims(model, nodes):
     return dimensions
 
 
+def _packed_cholesky(op, inputs):
+    if not isinstance(op, AdvancedIncSubtensor) or not op.set_instead_of_inc or len(inputs) != 4:
+        return None
+    zeros, packed, rows, columns = inputs
+    if (
+        packed.ndim != 1
+        or not zeros.owner
+        or not isinstance(zeros.owner.op, Alloc)
+        or not all(isinstance(var, TensorConstant) for var in (rows, columns))
+        or not all(isinstance(var, TensorConstant) and var.ndim == 0 for var in zeros.owner.inputs)
+    ):
+        return None
+    fill, *shape = [var.data.item() for var in zeros.owner.inputs]
+    if len(shape) != 2 or fill != 0 or shape[0] != shape[1]:
+        return None
+    # Check the indices as well as the zero base: other indexed writes may
+    # carry the triangular tag after being passed as a Cholesky parameter.
+    n = shape[0]
+    if (
+        n < 1
+        or rows.data.size != n * (n + 1) // 2
+        or packed.type.shape[0] not in (None, rows.data.size)
+    ):
+        return None
+    if all(
+        np.array_equal(var.data, expected)
+        for var, expected in zip((rows, columns), np.tril_indices(n), strict=True)
+    ):
+        return n, packed
+    return None
+
+
 def _expression(var, refs, budget, constants):
     if not budget:
         raise ValueError("Expression is too large")
@@ -181,6 +214,13 @@ def _expression(var, refs, budget, constants):
             "op": "alloc",
             "args": [_expression(arg, refs, budget, constants) for arg in inputs],
         }
+    if getattr(var.tag, "lower_triangular", False):
+        if expansion := _packed_cholesky(op, inputs):
+            size, packed = expansion
+            return {
+                "op": "expand_packed_triangular",
+                "args": [_literal(str(size)), _expression(packed, refs, budget, constants)],
+            }
     if isinstance(op, Subtensor | AdvancedSubtensor | AdvancedSubtensor1):
         indices = get_idx_list(inputs, getattr(op, "idx_list", None))
         args = [_expression(inputs[0], refs, budget, constants)]
@@ -203,10 +243,19 @@ def _expression(var, refs, budget, constants):
             "options": options,
         }
     if operands := _matmul_operands(var, refs):
-        return {
-            "op": "matmul",
-            "args": [_expression(arg, refs, budget, constants) for arg in operands],
-        }
+        left, right = operands
+        args = [_expression(arg, refs, budget, constants) for arg in operands]
+        if (
+            left.ndim == 2
+            and right not in refs
+            and right.owner
+            and isinstance(transpose := right.owner.op, DimShuffle)
+            and tuple(transpose.new_order) == (1, 0)
+            and right.owner.inputs[0] is left
+        ):
+            # Use ordinary matrix notation for covariance products like L @ L.T.
+            args[1] = {"op": "transpose", "args": args[1]["args"]}
+        return {"op": "matmul", "args": args}
     if isinstance(op, DimShuffle):
         return {
             "op": "dimshuffle",

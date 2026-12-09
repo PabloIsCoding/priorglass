@@ -3,6 +3,7 @@
 import ast
 import itertools
 import json
+import re
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -77,16 +78,32 @@ def _node_ids(tree):
 
 
 def _group_lookup(tree, graph):
-    if tree["op"] != "index" or len(tree["args"]) != 2:
+    if tree["op"] != "index" or len(tree["args"]) < 2:
         return None
-    base, index = tree["args"]
-    if (
-        base["op"] == "ref"
-        and index["op"] == "ref"
-        and graph[base["id"]]["role"] in {"Free", "Deterministic"}
-        and graph[index["id"]]["role"] == "Data"
-    ):
-        return index["id"], base["id"]
+    base, index, *columns = tree["args"]
+    if not columns and base["op"] == "index" and len(base["args"]) == 3:
+        # Both coefficients[:, column][group] and coefficients[group, column]
+        # keep the group on the first axis and select one coefficient.
+        matrix, rows, column = base["args"]
+        if rows != {"op": "slice", "args": [None, None, None]}:
+            return None
+        base, columns = matrix, [column]
+    if base["op"] != "ref" or index["op"] != "ref" or graph[index["id"]]["role"] != "Data":
+        return None
+    coefficient = graph[base["id"]]
+    if coefficient["role"] not in {"Free", "Deterministic"}:
+        return None
+    shape = coefficient["shape"] or []
+    if not columns and len(shape) == 1:
+        return index["id"], base["id"], None
+    if len(columns) != 1 or len(shape) != 2 or shape[1] is None:
+        return None
+    column = columns[0]
+    if column["op"] != "literal" or not re.fullmatch(r"-?\d+", column["text"]):
+        return None
+    position = int(column["text"])
+    if -shape[1] <= position < shape[1]:
+        return index["id"], base["id"], position
     return None
 
 
@@ -177,14 +194,16 @@ class _Calculation:
             matrix = self._ref(left["id"])
             coefficients = self._compile(right, active)
             return lambda values: np.matmul(matrix(values), coefficients(values))
+        if lookup := _group_lookup(tree, self.graph):
+            group_id, coefficient_id, column = lookup
+            self.group_indices.setdefault(group_id, set()).add(coefficient_id)
+            coefficient = self._compile({"op": "ref", "id": coefficient_id}, active)
+            group = self._ref(group_id)
+            if column is None:
+                return lambda values: coefficient(values)[group(values)]
+            return lambda values: coefficient(values)[group(values), column]
         if op == "index" and len(args) == 2:
             base, index = args
-            if lookup := _group_lookup(tree, self.graph):
-                group_id, coefficient_id = lookup
-                self.group_indices.setdefault(group_id, []).append(coefficient_id)
-                coefficient = self._compile(base, active)
-                group = self._ref(group_id)
-                return lambda values: coefficient(values)[group(values)]
             if index["op"] == "literal" and all(
                 self.graph[node_id]["role"] == "Free" for node_id in _node_ids(base)
             ):
@@ -214,12 +233,12 @@ def _coordinates(node, index, length, coords):
     return tuple(labels)
 
 
-def _group_labels(graph, coefficient_ids, coords):
+def _group_labels(graph, coefficient_ids, coords, *, allow_matrix=False):
     label_sets = []
     for node_id in coefficient_ids:
         node = graph[node_id]
         shape = node["shape"]
-        if not shape or len(shape) != 1 or shape[0] is None:
+        if not shape or len(shape) > (2 if allow_matrix else 1) or shape[0] is None:
             raise _Unavailable("Group coefficients must share a known coordinate axis.")
         label_sets.append((_dimension(node, 0), _coordinates(node, 0, shape[0], coords)))
     dim, labels = label_sets[0]
@@ -505,7 +524,7 @@ class _Grid:
         for node_id, coefficient_ids in self.calculation.group_indices.items():
             array = self.data[node_id]
             _check_group_indices(array)
-            labels = _group_labels(self.graph, coefficient_ids, self.coords)
+            labels = _group_labels(self.graph, coefficient_ids, self.coords, allow_matrix=True)
             display_labels = describe_coordinates(labels)["labels"]
             if node_id in self.fixed:
                 value = self.fixed[node_id]
@@ -888,8 +907,9 @@ def _describe_groups(model, graph, expressions, include_counts, describe_axis):
     while pending:
         tree = pending.pop()
         if lookup := _group_lookup(tree, graph):
-            group_id, coefficient_id = lookup
-            lookups.setdefault(group_id, set()).add(coefficient_id)
+            group_id, coefficient_id, column = lookup
+            if column is None:
+                lookups.setdefault(group_id, set()).add(coefficient_id)
         pending.extend(arg for arg in tree.get("args", ()) if arg is not None)
 
     summaries = {}

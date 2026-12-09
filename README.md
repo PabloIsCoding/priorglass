@@ -79,6 +79,8 @@ The outcome axis fits the selected function source and any enabled predictive or
 
 An inline likelihood expression of the form `intercept + slope * x` can also use a fixed, row-aligned numeric vector as `x`. The report labels an unnamed vector **Predictor**. Set `include_observed_points=True` to embed aligned observation rows for supported one-axis relationships and ordered counts in masked Poisson switchpoint models. On a Binomial probability plot, the observed layer shows successes divided by the trial count for each row when those counts are available. In a switchpoint survey subset, the chart plots the sampled coordinates. When PyMC reconstructs imputed rows, the chart marks those coordinates as gaps. `max_values=0` omits the row-level observations.
 
+The same option adds a measurement comparison to a one-dimensional Normal likelihood whose mean is a named latent variable on the observation dimension and whose standard errors are a fixed vector. Select a coordinate to see the recorded measurement and its standard error. When aligned draws are supplied, the comparison includes the latent estimate from a selected retained draw.
+
 You can select a slice with the `relationships` export option. Map a deterministic name or a `(variable, parameter)` pair to settings with `axes` and `fixed`. Each axis names a PyMC variable and can specify a feature coordinate and range. Fixed inputs use variable names or `(variable, feature)` pairs. The plot uses column numbers for repeated labels within a design matrix and variable names when two inputs share an axis label. An override that selects or fixes a column by label requires that typed coordinate to identify a single column. This example varies the `length` column of the two-feature regression and fixes the `width` column.
 
 ```python
@@ -111,6 +113,8 @@ The second command regenerates just the radon report and updates its index entry
 In **Zero-inflated Poisson**, open `y_obs` to see the two ways a zero can arise. In **Censored Normal**, open `obs` to see how measurements outside the bounds are recorded. Both reports use synthetic observations and open before fitting.
 
 In the two forest reports, open `counts` to compare observed species totals. In the explicit report, follow `frac` and `conc` through `p`, then select **South** and **oak** on `p`. In **Ordinal trolley responses**, open `resp_obs` and select **Action and intention** to see a retained draw’s seven probabilities. Follow `p` and `p_cum` back to the ordered cutpoints and the row’s predictor.
+
+In **Measurement error in marriage and divorce rates**, open `mar_obs` and `div_obs` and choose **Central** to see the measurements, their standard errors, and the latent estimates. Open `mar_est` for the explanation of its Flat prior. In **Café waiting times**, follow `chol_cov` through `chol` into `ab_cafe`. Open the mean relationship on `wait` and switch between **Harbor** and **Market** to compare each café’s morning and afternoon means.
 
 ## Development
 

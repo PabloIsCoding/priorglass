@@ -19,6 +19,87 @@ def payload(report):
     return json.loads(match[1])
 
 
+def test_lkj_half_cauchy_scale_exports_before_sampling(tmp_path):
+    # Exercise via the public API on both the minimum and locked PyMC versions.
+    with pm.Model() as model:
+        pm.LKJCholeskyCov(
+            "packed", n=2, eta=3, sd_dist=pm.HalfCauchy.dist(beta=4), compute_corr=False
+        )
+    report = payload(export_html(model, tmp_path / "lkj.html").read_text())
+    (node,) = report["nodes"]
+    distribution = node["distribution"]
+    assert distribution["family"] == "LKJCholeskyCov"
+    parameters = {p["name"]: p for p in distribution["parameters"]}
+    assert parameters["n"]["expression"] == "2"
+    assert parameters["eta"]["expression"] == "3"
+    scale = parameters["sd_dist"]["distribution"]
+    assert scale["family"] == "HalfCauchy"
+    beta = next(p for p in scale["parameters"] if p["name"] == "beta")
+    assert float(beta["expression"]) == 4
+
+
+def test_measurement_rows_accept_positional_standard_error_data(tmp_path):
+    with pm.Model(coords={"region": ["West", "East"], "other": ["East", "West"]}) as model:
+        latent = pm.Flat("latent", dims="region")
+        errors = pm.Data("errors", [0.25, 0.75])
+        other_errors = pm.Data("other_errors", [0.75, 0.25], dims="other")
+        pm.Normal("reading", latent, errors, observed=[6, 9], dims="region")
+        pm.Normal("other_reading", latent, other_errors, observed=[6, 9], dims="region")
+    report = payload(
+        export_html(model, tmp_path / "rows.html", include_observed_points=True).read_text()
+    )
+    nodes = {node["name"]: node for node in report["nodes"]}
+    rows = nodes["reading"]["measurements"]
+    assert rows["axis"]["labels"] == ["West", "East"]
+    assert rows["observed"] == [6, 9]
+    assert rows["standard_errors"] == [0.25, 0.75]
+    assert "measurements" not in nodes["other_reading"]
+
+
+def test_measurement_rows_align_latent_draws_and_respect_export_limits(tmp_path):
+    sites = ["First", "Second", "Third"]
+    with pm.Model(coords={"site": sites, "other": sites}) as model:
+        latent = pm.Flat("latent", dims="site")
+        errors = pm.Data("errors", [0.1, 0.4, 0.8], dims="site")
+        pm.Normal("reading", latent, errors, observed=[1.0, 3.2, 5.3], dims="site")
+        pm.Normal("other_reading", latent, errors, observed=[1.0, 3.2, 5.3], dims="other")
+        pm.Normal("fixed_error_reading", latent, [0.1, 0.4, 0.8], observed=[1, 3, 5], dims="site")
+    idata = az.from_dict(
+        posterior={"latent": [[[4.8, 1.1, 2.7]]]},
+        coords={"site": ["Third", "First", "Second"]},
+        dims={"latent": ["site"]},
+    )
+    path = tmp_path / "measurements.html"
+
+    def export(**options):
+        report = payload(export_html(model, path, idata=idata, **options).read_text())
+        return report, {node["name"]: node for node in report["nodes"]}
+
+    report, nodes = export(include_observed_points=True)
+    reading = nodes["reading"]
+    measured = reading["measurements"]
+    assert measured["axis"]["labels"] == sites
+    assert measured["observed"] == [1, 3.2, 5.3]
+    assert measured["standard_errors"] == [0.1, 0.4, 0.8]
+    row = measured["sources"]["posterior"][1]
+    assert report["draws"][measured["latent"]]["posterior"]["values"][row] == [2.7]
+    assert reading["has_posterior"]
+    assert "measurements" not in nodes["other_reading"]
+    assert nodes["fixed_error_reading"]["measurements"]["standard_errors"] == [0.1, 0.4, 0.8]
+
+    for options in ({}, {"include_observed_points": True, "max_values": 0}):
+        _, nodes = export(**options)
+        assert "measurements" not in nodes["reading"]
+    _, nodes = export(include_observed_points=True, max_draws=0)
+    assert nodes["reading"]["measurements"]["sources"] == {}
+    assert nodes["reading"]["measurements"]["observed"] == [1, 3.2, 5.3]
+
+    idata.posterior = idata.posterior.assign_coords(site=["Third", "First", "First"])
+    _, nodes = export(include_observed_points=True)
+    assert nodes["reading"]["measurements"]["sources"] == {}
+    assert "has_posterior" not in nodes["reading"]
+
+
 @pytest.mark.parametrize("saved_labels", [["second", "first"], ["second", "second"]])
 def test_categorical_likelihood_only_uses_unambiguous_named_probabilities(tmp_path, saved_labels):
     with pm.Model(coords={"category": ["first", "second"]}) as model:

@@ -341,6 +341,107 @@ def check_report(key, payload, observations, idata, limit):
                 f"from the adjacent cumulative differences, with endpoints {actual[0]:.6f} "
                 f"and {actual[-1]:.6f} and a total of 1."
             )
+    elif key == "measurement-error":
+        edge_set(
+            {(name, "div_est") for name in ("A", "a", "bA", "bR", "sigma", "mar_est")}
+            | {
+                ("mar_est", "mar_obs"),
+                ("mar_sd", "mar_obs"),
+                ("div_est", "div_obs"),
+                ("div_sd", "div_obs"),
+            }
+        )
+        prior = nodes["mar_est"]
+        assert prior["distribution"]["family"] == "Flat"
+        assert "improper" in prior["distribution"]["probability_note"]
+        assert prior["chart"] is None
+        verified(
+            "Open mar_est for the Flat prior explanation. Follow mar_est into mar_obs and "
+            "div_est, then follow div_est into div_obs."
+        )
+        for observed, latent, scale, central_error in (
+            ("mar_obs", "mar_est", "mar_sd", 0.45),
+            ("div_obs", "div_est", "div_sd", 0.7),
+        ):
+            node = nodes[observed]
+            observed_summary(node, observations[observed])
+            assert node["distribution"]["family"] == "Normal"
+            assert [param["expression"] for param in node["distribution"]["parameters"]] == [
+                latent,
+                scale,
+            ]
+            measured = node["measurements"]
+            assert measured["axis"]["labels"] == ["Coast", "Central", "Highlands"]
+            assert measured["latent"] == node_id(latent)
+            assert measured["observed"] == observations[observed].tolist()
+            assert measured["standard_errors"][1] == central_error
+            if idata is None:
+                assert not measured["sources"]
+                continue
+            samples = draws(latent, "posterior")
+            row = measured["sources"]["posterior"][1]
+            expected = idata.posterior[latent].sel(region="Central").values[0]
+            np.testing.assert_array_equal(samples["values"][row], expected)
+            verified(
+                f"On {observed}, select Central. Draw 1 gives {expected[0]:g} for {latent}, "
+                f"alongside the recorded {measured['observed'][1]:g} "
+                f"and standard error {central_error:g}."
+            )
+    elif key == "cafe-waiting-times":
+        edge_set(
+            {
+                ("chol_cov", "chol"),
+                ("chol", "ab_cafe"),
+                ("chol", "sigma_cafe"),
+                ("chol", "Rho"),
+                ("sigma_cafe", "Rho"),
+                ("ab", "ab_cafe"),
+                ("ab_cafe", "wait"),
+                ("afternoon", "wait"),
+                ("cafe_idx", "wait"),
+                ("sigma", "wait"),
+            }
+        )
+        observed_summary(nodes["wait"], observations)
+        prior = nodes["chol_cov"]["distribution"]
+        assert prior["family"] == "LKJCholeskyCov"
+        assert [param["expression"] for param in prior["parameters"]] == [
+            "2",
+            "2",
+            "HalfCauchy(beta=2)",
+        ]
+        assert nodes["chol"]["formula"] == "expand_packed_triangular(2, chol_cov)"
+        effects = nodes["ab_cafe"]
+        assert effects["dims"] == ["café", "coefficient"] and effects["shape"] == [2, 2]
+        assert effects["distribution"]["family"] == "MvNormal"
+        assert [param["expression"] for param in effects["distribution"]["parameters"]] == [
+            "ab",
+            "chol @ transpose(chol)",
+        ]
+        assert nodes["wait"]["distribution"]["parameters"][0]["expression"] == (
+            "ab_cafe[:, 0][cafe_idx] + ab_cafe[:, 1][cafe_idx] * afternoon"
+        )
+        verified("Follow the LKJ prior chol_cov through chol and ab_cafe into wait.")
+        _, means = relationship("wait")
+        assert means["axes"][0]["values"] == [0, 1]
+        assert means["groups"]["values"] == ["Harbor", "Market"]
+        if idata is None:
+            assert not means["sources"]
+        else:
+            saved = idata.posterior["ab_cafe"]
+            assert saved.dims == ("chain", "draw", "coefficient", "café")
+            expected = np.stack(
+                [
+                    saved.sel(coefficient="Intercept").values[0],
+                    saved.sum("coefficient").values[0],
+                ],
+                axis=-1,
+            )
+            np.testing.assert_allclose(means["sources"]["posterior"]["values"], expected)
+            verified(
+                "Open the mean relationship on wait. The retained draw gives Harbor means of "
+                "4.5 in the morning (0) and 3.25 in the afternoon (1). Market's are 8.5 and 10.75."
+            )
     else:
         edge_set(
             {

@@ -223,7 +223,9 @@ function showModelChart(node, selection, syncDraws) {
   const panel = section(node.role === "Free" ? "Prior distribution" : "Likelihood distribution");
   const chart = node.chart;
   if (!chart) {
-    append(panel, "p", "A model probability plot is unavailable for this distribution.", "muted");
+    const note = node.distribution.probability_note
+      ?? "A model probability plot is unavailable for this distribution.";
+    append(panel, "p", note, "muted");
     return;
   }
   if (!chart.axes) {
@@ -409,6 +411,63 @@ function showDataSummary(node) {
   return plot;
 }
 
+function retainedDrawInput(controls, retained, state) {
+  if (retained <= 1) return null;
+  const field = append(controls, "label", undefined, "draw-field");
+  append(field, "span", "Retained draw");
+  const draw = append(field, "input");
+  draw.type = "number";
+  draw.min = "1";
+  draw.max = String(retained);
+  draw.value = String(Math.min(state.draw ?? 1, retained));
+  return draw;
+}
+
+function showMeasurements(node, before, state) {
+  const { axis, latent, observed, standard_errors, sources } = node.measurements;
+  const source = !before && sources.posterior ? "posterior" : "prior";
+  const order = sources[source];
+  const data = order && model.draws[latent][source];
+  const retained = data?.values[0].length ?? 0;
+  const panel = section("Measurement by " + axis.name);
+  const controls = append(panel, "div", undefined, "draw-coordinates");
+  const row = drawSelector(controls, axis.name, axis.labels);
+  row.selectedIndex = state.row ?? 0;
+  const draw = retainedDrawInput(controls, retained, state);
+  const values = append(panel, "dl");
+  values.setAttribute("aria-live", "polite");
+  const cell = label => {
+    append(values, "dt", label);
+    return append(values, "dd");
+  };
+  const recorded = cell("Recorded measurement · " + node.name);
+  const error = cell("Measurement standard error");
+  const estimate = cell("Latent estimate · " + nodes.get(latent).name);
+  const status = append(panel, "p", undefined, "muted");
+  status.setAttribute("role", "status");
+  function update() {
+    const index = row.selectedIndex;
+    const drawIndex = draw?.valueAsNumber ?? 1;
+    const value = data?.values[order[index]]?.[drawIndex - 1];
+    recorded.textContent = observed[index] ?? "—";
+    error.textContent = standard_errors[index];
+    estimate.textContent = value ?? "—";
+    if (!data) {
+      status.textContent = "No aligned latent draws in this view.";
+    } else if (value == null) {
+      status.textContent = "No latent estimate for this coordinate and retained draw.";
+    } else {
+      const title = source === "posterior" ? "Posterior" : "Prior";
+      status.textContent = title + " draw " + drawIndex + " of " + retained + " retained";
+    }
+    state.row = index;
+    if (Number.isInteger(drawIndex) && drawIndex >= 1 && drawIndex <= retained) state.draw = drawIndex;
+  }
+  row.addEventListener("change", update);
+  draw?.addEventListener("input", update);
+  update();
+}
+
 function showCategories(node, before, state) {
   const { variable, axes, sources } = node.categories;
   const category = axes.at(-1);
@@ -420,17 +479,8 @@ function showCategories(node, before, state) {
   const controls = append(panel, "div", undefined, "draw-coordinates");
   const rowSelect = data && row && drawSelector(controls, row.name, row.labels);
   if (rowSelect) rowSelect.selectedIndex = state.row ?? 0;
-  let draw;
-  const retained = data?.values[0].length;
-  if (retained > 1) {
-    const field = append(controls, "label", undefined, "draw-field");
-    append(field, "span", "Retained draw");
-    draw = append(field, "input");
-    draw.type = "number";
-    draw.min = "1";
-    draw.max = String(retained);
-    draw.value = String(Math.min(state.draw ?? 1, retained));
-  }
+  const retained = data?.values[0].length ?? 0;
+  const draw = retainedDrawInput(controls, retained, state);
   const status = append(panel, "p", undefined, "muted");
   status.setAttribute("role", "status");
   const table = append(panel, "table", undefined, "category-table");
@@ -595,6 +645,7 @@ function showNode(node, trigger, switching = false) {
   }
   const ownGroup = groups[node.id];
   if (ownGroup?.counts) showGroupCounts(node.id, ownGroup);
+  if (node.measurements) showMeasurements(node, before, controls.measurements ??= {});
   const dataPlot = !ownGroup?.counts && (node.role === "Observed" || node.role === "Data")
     ? showDataSummary(node) : null;
   description(details, [

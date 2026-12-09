@@ -104,7 +104,7 @@ def build(key, output):
                 idata=idata,
                 include_predictive=key == "radon",
                 include_observed_points=key.startswith("linear-regression")
-                or key == "coal-disasters",
+                or key in {"coal-disasters", "measurement-error", "cafe-waiting-times"},
                 max_draws=MAX_DRAWS,
             )
             report_written = True
@@ -117,7 +117,8 @@ def build(key, output):
         if entry.known_draws:
             write_and_check(None)
             idata = entry.known_draws(model)
-            draws = "Two known synthetic draws in the posterior group for numerical verification."
+            count = idata.posterior.sizes["chain"] * idata.posterior.sizes["draw"]
+            draws = f"Known synthetic posterior draws for numerical verification ({count} total)."
         else:
             idata, draws = sample(model, key)
         checks = write_and_check(idata)

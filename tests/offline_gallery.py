@@ -485,6 +485,74 @@ def inspect_trolley(page):
         expect(predictor.locator("math")).to_contain_text(term)
 
 
+def inspect_measurement_error(page):
+    prior = select_variable(page, "mar_est")
+    expect(
+        prior.get_by_text("Flat is an improper prior. Its density cannot be normalized.")
+    ).to_be_visible()
+    divorce = select_variable(page, "div_est")
+    expect(divorce.locator("math")).to_contain_text("bR·mar_est")
+    view = page.get_by_role("group", name="Model view")
+    for name, latent, scale, values in [
+        ("div_obs", "div_est", "div_sd", ["9.4", "0.7", "9.1"]),
+        ("mar_obs", "mar_est", "mar_sd", ["8", "0.45", "7.2"]),
+    ]:
+        outcome = select_variable(page, name)
+        expect(outcome.locator("math")).to_contain_text(f"Normal(μ={latent},σ={scale})")
+        panel = outcome.locator("section", has_text="Measurement by region")
+        region = panel.get_by_role("combobox", name="region")
+        region.select_option(label="Central")
+        expect(panel.locator("dd")).to_have_text(values)
+        expect(panel.get_by_role("status")).to_have_text("Posterior draw 1 of 2 retained")
+        view.get_by_role("button", name="Before fitting").click()
+        expect(panel.locator("dd")).to_have_text([*values[:2], "—"])
+        expect(panel.get_by_role("status")).to_have_text("No aligned latent draws in this view.")
+        view.get_by_role("button", name="After fitting").click()
+        expect(region.locator("option:checked")).to_have_text("Central")
+        expect(panel.locator("dd")).to_have_text(values)
+    panel.get_by_role("spinbutton", name="Retained draw").fill("2")
+    expect(panel.locator("dd")).to_have_text(["8", "0.45", "7.5"])
+
+
+def inspect_cafe_waiting_times(page):
+    prior = select_variable(page, "chol_cov")
+    expect(prior.locator("math")).to_contain_text("LKJCholeskyCov")
+    expect(prior.locator("math")).to_contain_text("HalfCauchy(β=2)")
+    chol = select_variable(page, "chol")
+    expect(chol.locator("math")).to_contain_text("expand_packed_triangular(2,chol_cov)")
+    coefficients = select_variable(page, "ab_cafe")
+    expect(coefficients.locator("math")).to_contain_text("MvNormal(μ=ab,cov=chol×transpose(chol))")
+    histogram = coefficients.locator(".js-plotly-plot")
+    for cafe, draws in [
+        ("Harbor", [[4.5], [-1.25]]),
+        ("Market", [[8.5], [2.25]]),
+    ]:
+        coefficients.get_by_role("combobox", name="café").select_option(label=cafe)
+        coefficient = coefficients.get_by_role("combobox", name="coefficient")
+        for label, expected in zip(("Intercept", "Afternoon slope"), draws, strict=True):
+            coefficient.select_option(label=label)
+            assert histogram.evaluate("el => Array.from(el.data[0].x)") == expected
+
+    wait = select_variable(page, "wait")
+    wait.get_by_text("Open relationship plot", exact=True).click()
+    plot = wait.locator(".relationship-plot")
+    expect(plot.locator(".scatterlayer")).to_be_visible()
+    cafe = wait.get_by_role("combobox", name="cafe_idx")
+    for label, expected in [
+        ("Harbor", [[4.5, 3.25]]),
+        ("Market", [[8.5, 10.75]]),
+    ]:
+        cafe.select_option(label=label)
+        assert plot.evaluate("el => el.data.map(trace => Array.from(trace.x))") == [[0, 1]]
+        assert plot.evaluate("el => el.data.map(trace => Array.from(trace.y))") == expected
+    view = page.get_by_role("group", name="Model view")
+    view.get_by_role("button", name="Before fitting").click()
+    expect(cafe.locator("option:checked")).to_have_text("Market")
+    assert plot.evaluate("el => el.data.map(trace => trace.name)") == ["Observed outcomes"]
+    view.get_by_role("button", name="After fitting").click()
+    expect(cafe.locator("option:checked")).to_have_text("Market")
+
+
 def test_moved_gallery_offline(tmp_path):
     gallery = tmp_path / "moved"
     copytree(
@@ -507,6 +575,8 @@ def test_moved_gallery_offline(tmp_path):
         ),
         "Marginalized forest counts": lambda page: inspect_forest_counts(page, True),
         "Ordinal trolley responses": inspect_trolley,
+        "Measurement error in marriage and divorce rates": inspect_measurement_error,
+        "Café waiting times": inspect_cafe_waiting_times,
     }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
