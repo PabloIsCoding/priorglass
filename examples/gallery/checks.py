@@ -502,6 +502,58 @@ def check_report(key, payload, observations, idata, limit):
             "diagonal noise term. The training function is integrated into the likelihood "
             "covariance. Compare this with the selectable g in Spatial tool counts."
         )
+    elif key == "black-box-likelihood":
+        edge_set({("m", "likelihood"), ("c", "likelihood")})
+        observed_summary(nodes["likelihood"], observations)
+        distribution = nodes["likelihood"]["distribution"]
+        assert distribution["family"] == "CustomDist"
+        assert "custom log-likelihood calculation is unavailable" in distribution["explanation"]
+        assert idata is None
+        for name in ("m", "c"):
+            assert nodes[name]["distribution"]["family"] == "Uniform"
+            assert nodes[name]["chart"]["kind"] == "density"
+        verified(
+            "Open likelihood to see its observed summary and CustomDist inputs. "
+            "Open m and c for the model's Uniform prior densities."
+        )
+        results.append(("unsupported", "The custom log-likelihood calculation is unavailable."))
+    elif key == "lotka-volterra":
+        edge_set(
+            {(name, "trajectory") for name in ("alpha", "beta", "gamma", "delta", "xto", "yto")}
+            | {("trajectory", "Y_obs"), ("sigma", "Y_obs")}
+        )
+        observed_summary(nodes["Y_obs"], observations)
+        trajectory = nodes["trajectory"]
+        assert trajectory["dims"] == nodes["Y_obs"]["dims"] == ["time", "species"]
+        assert trajectory["shape"] == [4, 2]
+        assert trajectory["formula"] == (
+            "DifferentialEquation([xto, yto], [alpha, beta, gamma, delta])"
+        )
+        distribution = nodes["Y_obs"]["distribution"]
+        assert distribution["family"] == "Normal"
+        assert [p["expression"] for p in distribution["parameters"]] == ["trajectory", "sigma"]
+        verified(
+            "Open Y_obs for the time-by-species observations and the Normal mean. Open "
+            "trajectory and follow both initial populations and the four rates into the solver."
+        )
+        if idata is None:
+            assert "draws" not in payload
+        else:
+            saved = idata.posterior["trajectory"].sortby("time")
+            group = draws("trajectory", "posterior")
+            time = group["time"]
+            np.testing.assert_array_equal(time["x"], saved["time"])
+            assert time["scale"] == "numeric"
+            assert group["axes"][1]["labels"] == list(saved["species"].values)
+            for index, species in enumerate(group["axes"][1]["labels"]):
+                expected = saved.sel(species=species).isel(chain=0).transpose("time", "draw")
+                np.testing.assert_array_equal(
+                    [group["values"][row * 2 + index] for row in time["rows"]], expected
+                )
+            verified(
+                "Open time paths on trajectory and select Hare and Lynx. Each line shows a "
+                "supplied posterior trajectory in chronological order."
+            )
     else:
         edge_set(
             {

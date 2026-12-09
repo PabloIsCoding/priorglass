@@ -24,6 +24,7 @@ OUTPUT = Path(__file__).resolve().parents[2] / "reports" / "gallery"
 def sample(model, entry):
     with model:
         if entry in {
+            "black-box-likelihood",
             "coal-disasters",
             "zero-inflated-poisson",
             "censored-normal",

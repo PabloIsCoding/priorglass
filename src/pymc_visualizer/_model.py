@@ -8,6 +8,7 @@ import numpy as np
 from pymc.distributions import mixture
 from pymc.distributions.censored import CensoredRV
 from pymc.distributions.continuous import FlatRV, HalfCauchy, HalfFlatRV
+from pymc.distributions.custom import CustomDistRV, CustomSymbolicDistRV
 from pymc.distributions.distribution import DiracDeltaRV
 from pymc.distributions.multivariate import DirichletMultinomialRV, _LKJCholeskyCovRV
 from pymc.distributions.timeseries import RandomWalkRV
@@ -22,7 +23,12 @@ from pytensor.tensor.random.op import RandomVariable
 from pytensor.tensor.subtensor import Subtensor
 from pytensor.tensor.variable import TensorConstant
 
-from ._expressions import expression_text, inspect_expression, without_padding
+from ._expressions import (
+    differential_equation,
+    expression_text,
+    inspect_expression,
+    without_padding,
+)
 from ._gaussian_process import marginal_matern52
 from ._prior import model_chart
 from ._shapes import ModelShapes, stored_array, vector_entry
@@ -382,7 +388,19 @@ def _distribution(
     if node is None:
         return None, None
     op = node.op
-    family = type(op).__name__.removesuffix("RV")
+    class_name = type(op).__name__
+    family = class_name.removesuffix("RV")
+    distribution = {"family": family}
+    if observed and isinstance(op, CustomDistRV | CustomSymbolicDistRV):
+        distribution["family"] = "CustomDist"
+        distribution["explanation"] = (
+            "The custom log-likelihood calculation is unavailable in this report."
+        )
+        # PyMC builds the default class name from the variable name before model prefixing.
+        local_name = var.name.rsplit("::", 1)[-1]
+        default_names = {"CustomDist", f"CustomDist_{local_name}", f"CustomDist_{var.name}"}
+        if class_name not in default_names:
+            distribution["display_name"] = class_name
     if isinstance(op, FlatRV | HalfFlatRV):
         return {
             "family": family,
@@ -390,7 +408,7 @@ def _distribution(
             "probability_note": f"{family} is an improper prior. Its density cannot be normalized.",
         }, None
     if (raw_params := _dist_params(node)) is None:
-        return {"family": family, "parameters": None}, None
+        return {**distribution, "parameters": None}, None
     if isinstance(op, _LKJCholeskyCovRV):
         n, eta, sd = raw_params
         return {
@@ -420,8 +438,8 @@ def _distribution(
     if type(op) is CensoredRV:
         return _censored_distribution(raw_params, shape, refs, names, constants), chart
     if type(op) is _MIXTURE_RV:
-        if distribution := _zero_inflated_poisson(raw_params, shape, refs, names, constants):
-            return distribution, chart
+        if zero_inflated := _zero_inflated_poisson(raw_params, shape, refs, names, constants):
+            return zero_inflated, chart
     params = _equation_parameters(op, raw_params, refs, shape)
     params = _mvnormal_parameters(op, params, refs)
     if observed and type(op) is random_ops.MvNormalRV:
@@ -443,8 +461,8 @@ def _distribution(
                     "distance. Squared observation noise and numerical jitter add to the diagonal."
                 ),
             }, chart
-    parameters = _describe_parameters(op, params, refs, names, constants)
-    return {"family": family, "parameters": parameters}, chart
+    distribution["parameters"] = _describe_parameters(op, params, refs, names, constants)
+    return distribution, chart
 
 
 def _numeric_summary(values):
@@ -579,6 +597,8 @@ def describe_model(model, max_values, constants, describe_axis):
                     if isinstance(op, random_ops.MultinomialRV | DirichletMultinomialRV):
                         if totals := _category_totals(values, dims, model.coords, describe_axis):
                             summary["category_totals"] = totals
+        if shape is None and role == "Deterministic" and (solver := differential_equation(var)):
+            shape = [solver.n_times, solver.n_states]
         if shape is None and (static_shape := getattr(var.type, "shape", None)) is not None:
             shape = list(static_shape)
             for index, dim in enumerate(dims[: len(shape)]):

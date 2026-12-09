@@ -1,10 +1,11 @@
 """Recover display expressions from the symbolic graph without evaluating it."""
 
 import numpy as np
+from pymc.ode import DifferentialEquation
 from pytensor.compile.ops import ViewOp
 from pytensor.graph import ancestors
 from pytensor.scalar.basic import ScalarConstant
-from pytensor.tensor.basic import Alloc, Eye, Join, ScalarFromTensor, TensorFromScalar
+from pytensor.tensor.basic import Alloc, Eye, Join, MakeVector, ScalarFromTensor, TensorFromScalar
 from pytensor.tensor.blockwise import Blockwise
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.math import Dot, Sum
@@ -33,6 +34,15 @@ _INFIX = {
     "pow": ("**", 3),
 }
 _FUNCTIONS = {"abs", "exp", "log", "sqrt", "sin", "cos", "tanh", "neg", "sigmoid", "sign"}
+
+
+def differential_equation(var):
+    """Recognize the solver's state output, including a named view of it."""
+    while var.owner and isinstance(var.owner.op, ViewOp):
+        var = var.owner.inputs[0]
+    if var.owner and isinstance(var.owner.op, DifferentialEquation) and var.index == 0:
+        return var.owner.op
+    return None
 
 
 def without_padding(var, refs, *, min_ndim=0):
@@ -201,6 +211,16 @@ def _expression(var, refs, budget, constants):
     inputs = var.owner.inputs
     if isinstance(op, ViewOp | ScalarFromTensor | TensorFromScalar):
         return _expression(inputs[0], refs, budget, constants)
+    if isinstance(op, DifferentialEquation) and var.index == 0:
+        return {
+            "op": "DifferentialEquation",
+            "args": [_expression(arg, refs, budget, constants) for arg in inputs],
+        }
+    if isinstance(op, MakeVector):
+        return {
+            "op": "vector",
+            "args": [_expression(arg, refs, budget, constants) for arg in inputs],
+        }
     if isinstance(op, Join):
         axis, *arrays = inputs
         if isinstance(axis, TensorConstant):
@@ -336,5 +356,7 @@ def expression_text(expr, names, min_precedence=0):
         text = f" {symbol} ".join(expression_text(arg, names, precedence + 1) for arg in args)
         return f"({text})" if precedence < min_precedence else text
     items = [expression_text(arg, names) for arg in args]
+    if op == "vector":
+        return f"[{', '.join(items)}]"
     items.extend(f"{label}={value!r}" for label, value in expr.get("options", {}).items())
     return f"{op}({', '.join(items)})"

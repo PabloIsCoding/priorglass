@@ -116,25 +116,47 @@ function showPaths(node, groups, state) {
     const source = drawSelector(fold, "Path source", sources.map(key =>
       key === "prior" ? "Prior paths" : "Posterior paths"));
     source.parentElement.hidden = sources.length === 1;
+    const coordinate = drawSelector(fold, "", []);
     const status = append(fold, "p", undefined, "muted");
     const plot = append(fold, "div", undefined, "plot time-path-plot");
-    function render() {
+    function selectSource() {
       const key = sources[source.selectedIndex];
-      const { axes, values, total, time } = groups[key];
-      const axis = axes[0];
+      const stateAxis = groups[key].axes[1];
+      coordinate.parentElement.hidden = !stateAxis;
+      if (stateAxis) {
+        const selected = state.coordinate
+          ? coordinateIndex(stateAxis, state.coordinate.axis, state.coordinate.index, true) : -1;
+        coordinate.setAttribute("aria-label", stateAxis.name);
+        coordinate.parentElement.firstChild.textContent = stateAxis.name;
+        coordinate.replaceChildren();
+        stateAxis.labels.forEach(value => append(coordinate, "option", value));
+        coordinate.selectedIndex = Math.max(0, selected);
+      }
+      render();
+    }
+    function render() {
+      const { axes, values, total, time } = groups[sources[source.selectedIndex]];
+      const [axis, stateAxis] = axes;
       const label = plotLabel(axis.name);
-      const dates = axis.labels.map(plotLabel);
+      let rows = values;
+      if (stateAxis) {
+        const index = coordinate.selectedIndex;
+        state.coordinate = { axis: stateAxis, index };
+        rows = time.rows.map(row => values[row * stateAxis.labels.length + index]);
+      }
+      const hoverLabels = (stateAxis ? time.x : axis.labels).map(plotLabel);
       const dateAxis = time.scale === "date";
       // ISO strings keep Plotly from shifting numeric dates into the browser's time zone.
       const x = dateAxis ? time.x.map(timestamp => new Date(timestamp).toISOString()) : time.x;
       const unit = dateAxis ? (time.utc ? " (UTC)" : "")
-        : time.scale === "elapsed" ? " (seconds since first timestamp)" : " (timestamp order)";
-      const count = Math.min(20, values[0].length);
+        : time.scale === "elapsed" ? " (seconds since first timestamp)"
+          : time.scale === "order" ? " (timestamp order)" : "";
+      const count = Math.min(20, rows[0].length);
       const traces = Array.from({ length: count }, (_, index) => {
-        const sample = count === 1 ? 0 : Math.floor(index * (values[0].length - 1) / (count - 1));
+        const sample = count === 1 ? 0 : Math.floor(index * (rows[0].length - 1) / (count - 1));
         return {
-          type: "scatter", mode: "lines", x, y: values.map(row => row[sample]),
-          customdata: dates, hovertemplate: "%{customdata}<br>%{y}",
+          type: "scatter", mode: "lines", x, y: rows.map(row => row[sample]),
+          customdata: hoverLabels, hovertemplate: "%{customdata}<br>%{y}",
           opacity: 0.55, line: { color: colors[node.role], width: 1.5 },
           name: "Draw " + (sample + 1), connectgaps: false,
         };
@@ -147,8 +169,9 @@ function showPaths(node, groups, state) {
         yaxis: { title: { text: plotLabel(node.name) }, automargin: true },
       }, chartConfig);
     }
-    source.addEventListener("change", render);
-    render();
+    source.addEventListener("change", selectSource);
+    coordinate.addEventListener("change", render);
+    selectSource();
   });
 }
 

@@ -607,6 +607,61 @@ def inspect_marginal_gp(page):
     ).to_have_count(0)
 
 
+def inspect_black_box_likelihood(page):
+    expect(page.locator("#static-view")).to_be_visible()
+    likelihood = select_variable(page, "likelihood")
+    distribution = likelihood.locator("section", has_text="Model distribution")
+    expect(distribution).to_contain_text("CustomDist")
+    expect(distribution).to_contain_text(
+        "The custom log-likelihood calculation is unavailable in this report."
+    )
+    expect(likelihood.get_by_text("c, m", exact=True)).to_be_visible()
+    expect(likelihood.locator(".summary-stats dd").first).to_have_text("10")
+    for name in ("m", "c"):
+        prior = select_variable(page, name)
+        expect(prior.locator("math")).to_contain_text("Uniform")
+        chart = prior.locator(".js-plotly-plot")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data[0].y.every(value => Math.abs(value - 0.05) < 1e-8)")
+
+
+def inspect_lotka_volterra(page):
+    observed = select_variable(page, "Y_obs")
+    expect(observed.get_by_text("4 × 2", exact=True)).to_be_visible()
+    expect(observed.get_by_text("time, species", exact=True)).to_be_visible()
+    expect(observed.locator("math")).to_contain_text("Normal(μ=trajectory,σ=σ)")
+    expect(observed.locator(".summary-stats dd").first).to_have_text("8")
+    expect(observed.get_by_text("Open time paths")).to_have_count(0)
+    trajectory = select_variable(page, "trajectory")
+    expect(
+        trajectory.get_by_text("alpha, beta, delta, gamma, xto, yto", exact=True)
+    ).to_be_visible()
+    expect(trajectory.locator("math")).to_contain_text("DifferentialEquation([xto,yto],[α,β,γ,δ])")
+    expect(trajectory.locator(".summary-stats")).to_have_count(0)
+    trajectory.get_by_text("Open time paths", exact=True).click()
+    panel = trajectory.locator("section", has_text="Paths over time")
+    expect(panel.get_by_text("Posterior paths · 2 of 2 draws shown")).to_be_visible()
+    plot = panel.locator(".time-path-plot.js-plotly-plot")
+    expect(plot).to_be_visible()
+    species = panel.get_by_label("species", exact=True)
+    trajectories = {
+        "Hare": [[20, 21.720278, 24.353342, 26.474170], [23, 27.925950, 35.553434, 39.143796]],
+        "Lynx": [[7, 7.034202, 7.506906, 8.541399], [5, 5.571742, 7.942963, 13.625353]],
+    }
+    for label, expected in trajectories.items():
+        species.select_option(label=label)
+        traces = plot.evaluate("el => el.data.map(({ x, y }) => ({ x, y }))")
+        assert [trace["x"] for trace in traces] == [[0, 0.5, 1.25, 2]] * 2
+        np.testing.assert_allclose([trace["y"] for trace in traces], expected, rtol=1e-6)
+
+    view = page.get_by_role("group", name="Model view")
+    view.get_by_role("button", name="Before fitting").click()
+    expect(trajectory.get_by_text("Open time paths")).to_have_count(0)
+    expect(trajectory.locator("math")).to_contain_text("DifferentialEquation")
+    view.get_by_role("button", name="After fitting").click()
+    expect(species.locator("option:checked")).to_have_text("Lynx")
+
+
 def test_moved_gallery_offline(tmp_path):
     gallery = tmp_path / "moved"
     copytree(
@@ -633,6 +688,8 @@ def test_moved_gallery_offline(tmp_path):
         "Café waiting times": inspect_cafe_waiting_times,
         "Spatial tool counts": inspect_spatial_tool_counts,
         "Marginal Gaussian process regression": inspect_marginal_gp,
+        "Black-box likelihood": inspect_black_box_likelihood,
+        "Lotka–Volterra predator–prey model": inspect_lotka_volterra,
     }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()

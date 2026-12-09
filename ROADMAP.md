@@ -1,8 +1,6 @@
 # Roadmap
 
-Milestones 1–17 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes fourteen reports based on PyMC tutorials and Statistical Rethinking.
-
-**Next up is [milestone 18, external likelihoods and ODE solvers](#18-inspect-models-with-external-likelihoods-and-ode-solvers).**
+Milestones 1–18 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes sixteen reports based on PyMC tutorials and Statistical Rethinking.
 
 ## Project history
 
@@ -25,6 +23,7 @@ Milestones 1–17 are complete. The [local gallery](#6-validate-the-visualizer-a
 | [15 · Category probabilities and counts](#15-trace-category-probabilities-and-counts) | Readers can compare the same observed species totals in the explicit and marginalized forest models. The trolley inspector maps survey responses 1–7 to likelihood indices 0–6 and shows all seven probabilities for a selected scenario and draw. |
 | [16 · Measurement error and correlated group effects](#16-inspect-measurement-error-and-correlated-group-effects) | Readers can compare a region’s recorded measurement and standard error with its latent estimate from a selected draw. In the café report, they can trace the LKJ covariance prior to the paired intercept and slope that determine each café’s morning and afternoon means. |
 | [17 · Explicit and marginalized Gaussian processes](#17-follow-explicit-and-marginalized-gaussian-processes) | In the spatial report, readers can select a society and trace its latent effect into the Poisson log rate. In the marginal regression, the likelihood equation shows how the training function contributes Matérn 5/2 covariance across observations and how measurement noise adds to the diagonal. |
+| [18 · External likelihoods and ODE solvers](#18-inspect-models-with-external-likelihoods-and-ode-solvers) | Readers can inspect a black-box likelihood’s observations and trace its inputs to their priors before sampling. In the predator–prey report, they can trace six inputs through the ODE solver to the observation mean and select either species to inspect its supplied trajectories in time order. |
 
 ## 1. Export one model end to end
 

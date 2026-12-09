@@ -5,6 +5,8 @@ import pymc as pm
 import pytensor
 import pytensor.tensor as pt
 from arviz import from_dict
+from pymc.ode import DifferentialEquation
+from pytensor.graph import Apply, Op
 
 DATA_SEED = 8927
 
@@ -328,3 +330,77 @@ def marginal_gp_regression():
         sigma = pm.HalfCauchy("sigma", beta=5)
         gp.marginal_likelihood("y", X=x, y=observed, sigma=sigma, dims="point")
     return model, observed
+
+
+class NumPyLogLikelihood(Op):
+    def make_node(self, observed, slope, intercept, sigma, predictor):
+        inputs = list(map(pt.as_tensor_variable, (observed, slope, intercept, sigma, predictor)))
+        return Apply(self, inputs, [inputs[0].type()])
+
+    def perform(self, node, inputs, outputs):
+        observed, slope, intercept, sigma, predictor = inputs
+        residual = (observed - (slope * predictor + intercept)) / sigma
+        logp = -0.5 * (residual**2 + np.log(2 * np.pi)) - np.log(sigma)
+        outputs[0][0] = np.asarray(logp, dtype=node.outputs[0].dtype)
+
+
+def black_box_likelihood():
+    predictor = np.arange(10, dtype=float)
+    sigma = 1.0
+    slope, intercept = 0.4, 3.0
+    rng = np.random.default_rng(716743)
+    observed = slope * predictor + intercept + rng.normal(scale=sigma, size=predictor.size)
+    with pm.Model() as model:
+        m = pm.Uniform("m", -10, 10, initval=slope)
+        c = pm.Uniform("c", -10, 10, initval=intercept)
+        pm.CustomDist(
+            "likelihood", m, c, sigma, predictor, observed=observed, logp=NumPyLogLikelihood()
+        )
+    return model, observed
+
+
+def _lotka_volterra_rhs(y, time, rates):
+    hare, lynx = y[0], y[1]
+    interaction = hare * lynx
+    return [rates[0] * hare - rates[1] * interaction, rates[3] * interaction - rates[2] * lynx]
+
+
+_LOTKA_PARAMETERS = ("alpha", "beta", "gamma", "delta", "xto", "yto")
+_LOTKA_CENTER = (0.55, 0.055, 0.72, 0.035, 20.0, 7.0)
+
+
+def lotka_volterra():
+    times = (0.0, 0.5, 1.25, 2.0)
+    observed = np.array([[22.0, 6.0], [28.0, 5.0], [35.0, 7.0], [32.0, 11.0]])
+    solver = DifferentialEquation(_lotka_volterra_rhs, times, n_states=2, n_theta=4, t0=times[0])
+    with pm.Model(coords={"time": times, "species": ["Hare", "Lynx"]}) as model:
+        widths = (0.1, 0.01, 0.1, 0.01, 1.0, 1.0)
+        alpha, beta, gamma, delta, xto, yto = (
+            pm.TruncatedNormal(name, mu=center, sigma=width, lower=0, initval=center)
+            for name, center, width in zip(_LOTKA_PARAMETERS, _LOTKA_CENTER, widths, strict=True)
+        )
+        sigma = pm.HalfNormal("sigma", 10)
+        states = solver(y0=[xto, yto], theta=[alpha, beta, gamma, delta])
+        trajectory = pm.Deterministic("trajectory", states, dims=("time", "species"))
+        pm.Normal("Y_obs", mu=trajectory, sigma=sigma, observed=observed, dims=("time", "species"))
+    return model, observed
+
+
+def lotka_volterra_draws(model):
+    inputs = [model[name] for name in _LOTKA_PARAMETERS]
+    parameters = np.asarray([_LOTKA_CENTER, (0.65, 0.05, 0.8, 0.04, 23.0, 5.0)])
+    trajectories = np.stack(
+        [model["trajectory"].eval(dict(zip(inputs, draw, strict=True))) for draw in parameters]
+    )
+    # Save the two axes in reverse order and deliberately shuffle the time and species labels.
+    times = [2, 0, 3, 1]
+    species = [1, 0]
+    return from_dict(
+        posterior={name: parameters[None, :, index] for index, name in enumerate(_LOTKA_PARAMETERS)}
+        | {"trajectory": trajectories[:, times][:, :, species].transpose(0, 2, 1)[None, ...]},
+        coords={
+            "time": np.asarray(model.coords["time"])[times],
+            "species": np.asarray(model.coords["species"])[species],
+        },
+        dims={"trajectory": ["species", "time"]},
+    )

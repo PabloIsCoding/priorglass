@@ -118,6 +118,8 @@ In **Measurement error in marriage and divorce rates**, open `mar_obs` and `div_
 
 In **Spatial tool counts**, open `g` to see how squared distances set the covariance of the latent society effects. Open the relationship on `log_rate` and choose **Reef** to see the log rate across log population for the supplied draws. Open `total_tools` to see how the log rate becomes the Poisson mean. In **Marginal Gaussian process regression**, open `y` to see the training function integrated into the Matérn 5/2 covariance, with observation noise on the diagonal.
 
+In **Black-box likelihood**, open `likelihood` to see the observed summary and the inputs to the external NumPy calculation. Open `m` and `c` for their model priors. In **Lotka–Volterra predator–prey model**, open `Y_obs` for the recorded counts. Follow its mean into `trajectory`, then choose **Open time paths** and select **Hare** or **Lynx** to see the supplied draws on the solver's time grid.
+
 ## Development
 
 Use Bash and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 to match CI. The checkout selects Python 3.12 via `.python-version`. Source the environment from the repository root in each new shell, including before running examples.

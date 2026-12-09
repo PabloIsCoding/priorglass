@@ -168,4 +168,26 @@ ENTRIES = {
         "priors. Names the training inputs X and uses four synthetic observations. "
         "Shows the training likelihood before the tutorial adds its predictive conditional.",
     ),
+    "black-box-likelihood": Entry(
+        "Black-box likelihood",
+        models.black_box_likelihood,
+        "https://www.pymc.io/projects/examples/en/latest/howto/"
+        "blackbox_external_likelihood_numpy.html#model-definition",
+        "PyMC Examples · Using a black box likelihood function · No-gradient model definition · "
+        "March 2024 revision",
+        "PyMC 5 adaptation with the tutorial's Uniform priors, no-gradient NumPy log likelihood, "
+        "and ten simulated measurements (seed 716743).",
+    ),
+    "lotka-volterra": Entry(
+        "Lotka–Volterra predator–prey model",
+        models.lotka_volterra,
+        "https://www.pymc.io/projects/examples/en/latest/ode_models/"
+        "ODE_Lotka_Volterra_multiple_ways.html#pymc-ode-module",
+        "PyMC Examples · ODE Lotka-Volterra With Bayesian Inference in Multiple Ways · "
+        "PyMC ODE Module · March 2023 revision",
+        "PyMC 5 adaptation using DifferentialEquation with four rates and two initial states. "
+        "Uses synthetic measurements at four times and centers the priors on synthetic inputs. "
+        "Names the time and species dimensions and saves the solution as trajectory.",
+        models.lotka_volterra_draws,
+    ),
 }

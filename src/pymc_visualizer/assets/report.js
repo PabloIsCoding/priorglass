@@ -552,7 +552,7 @@ function mathDistributionValue(parameter) {
 
 function showDistribution(node, parents) {
   const panel = section("Model distribution");
-  const { family, parameters, explanation } = node.distribution;
+  const { family, parameters, explanation, display_name: displayName = family } = node.distribution;
   if (parameters?.length && parameters.every(parameter => !parameter.name.startsWith("Parameter "))) {
     const nodeLabel = equationNames.get(node.id);
     const statement = args => mathRow(
@@ -587,13 +587,14 @@ function showDistribution(node, parents) {
     return;
   }
 
-  append(panel, "p", family);
+  append(panel, "p", displayName);
   if (parameters?.length) {
     description(panel, parameters.map(parameter =>
       [parameter.name, parameter.expression ?? parameter.note ?? "Expression unavailable"]));
   } else if (parameters === null) {
     append(panel, "p", "Parameter expressions unavailable", "muted");
   }
+  if (explanation) append(panel, "p", explanation);
 }
 
 function showFormula(node) {

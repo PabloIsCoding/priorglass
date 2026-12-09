@@ -7,6 +7,7 @@ import pymc as pm
 import pytensor.tensor as pt
 import pytest
 import xarray as xr
+from pymc.ode import DifferentialEquation
 
 from pymc_visualizer import export_html
 from pymc_visualizer._expressions import array_constant, inspect_expression
@@ -17,6 +18,87 @@ def payload(report):
         r'<script id="model-data" type="application/json">(.*?)</script>', report, re.S
     )
     return json.loads(match[1])
+
+
+def test_observed_custom_dist_preserves_user_supplied_family_name(tmp_path):
+    with pm.Model() as model:
+        center = pm.Normal("center")
+        pm.CustomDist(
+            "measurement",
+            center,
+            class_name="SensorNoise",
+            logp=lambda value, mu: pm.logp(pm.Normal.dist(mu, 1), value),
+            observed=[0.1, 0.4],
+        )
+    report = payload(export_html(model, tmp_path / "custom.html").read_text())
+    node = next(node for node in report["nodes"] if node["name"] == "measurement")
+    distribution = node["distribution"]
+    assert distribution["family"] == "CustomDist"
+    assert distribution["display_name"] == "SensorNoise"
+
+
+@pytest.mark.parametrize("class_name", ["Normal", "Categorical"])
+@pytest.mark.parametrize("symbolic", [False, True], ids=["logp", "symbolic"])
+def test_observed_custom_dist_name_does_not_enable_builtin_inspectors(
+    tmp_path, class_name, symbolic
+):
+    kwargs = (
+        {"dist": lambda mu, size: pm.Cauchy.dist(mu, 1, size=size)}
+        if symbolic
+        else {"logp": lambda value, mu: pm.logp(pm.Cauchy.dist(mu, 1), value)}
+    )
+    with pm.Model(coords={"row": ["A", "B"]}) as model:
+        location = pm.Normal("location", dims="row")
+        pm.CustomDist(
+            "reading",
+            location,
+            class_name=class_name,
+            observed=[0.1, 0.4],
+            dims="row",
+            **kwargs,
+        )
+    path = export_html(model, tmp_path / "custom.html", include_observed_points=True)
+    node = next(node for node in payload(path.read_text())["nodes"] if node["name"] == "reading")
+    assert "categories" not in node
+    assert "measurements" not in node
+    distribution = node["distribution"]
+    assert distribution["family"] == "CustomDist"
+    assert distribution["display_name"] == class_name
+
+
+@pytest.mark.parametrize(
+    ("species_labels", "saved_times", "show_paths"),
+    [
+        (["Hare", "Lynx"], [0.75, 0.0, 0.25], True),
+        (["Hare", "Hare"], [0.75, 0.0, 0.25], False),
+        (["Hare", "Lynx"], [1.0, 0.0, 0.25], False),
+    ],
+    ids=["aligned", "ambiguous-species", "unmatched-time"],
+)
+def test_ode_paths_with_species_labels_supplied_only_by_caller(
+    tmp_path, species_labels, saved_times, show_paths
+):
+    times = [0.0, 0.25, 0.75]
+    solver = DifferentialEquation(lambda y, t, p: p[0] * y, times, n_states=2, n_theta=1)
+    with pm.Model(coords={"time": times}) as model:
+        model.add_coord("species", length=2)
+        rate = pm.Normal("rate")
+        pm.Deterministic("trajectory", solver([1.0, 2.0], [rate]), dims=("time", "species"))
+    draws = az.from_dict(
+        posterior={"trajectory": [[[[33, 11, 22], [8, 2, 4]]]]},
+        coords={"species": species_labels, "time": saved_times},
+        dims={"trajectory": ["species", "time"]},
+    )
+    report = payload(export_html(model, tmp_path / "paths.html", idata=draws).read_text())
+    node = next(node for node in report["nodes"] if node["name"] == "trajectory")
+    group = report["draws"][node["id"]]["posterior"]
+    assert group["axes"][1]["labels"] == species_labels
+    if not show_paths:
+        assert "time" not in group
+        return
+    assert group["time"]["x"] == times
+    for species, expected in enumerate(([11, 22, 33], [2, 4, 8])):
+        assert [group["values"][row * 2 + species][0] for row in group["time"]["rows"]] == expected
 
 
 @pytest.mark.parametrize("named_predictor", [False, True])

@@ -80,7 +80,7 @@ def export_html(
         coefficient_feature_dims(model, description["nodes"]) if idata is not None else {}
     )
     alignment = DrawAlignment(model.coords, feature_dims)
-    draws = describe_draws(description["nodes"], idata, max_draws, alignment, draw_axis)
+    draws = describe_draws(model, description["nodes"], idata, max_draws, alignment, draw_axis)
     describe_categories(model, description["nodes"], draws, idata, alignment, model_axis)
     if include_observed_points and max_values > 0:
         describe_measurements(

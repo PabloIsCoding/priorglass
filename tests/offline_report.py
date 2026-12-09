@@ -116,6 +116,30 @@ def test_offline_categorical_prior_fallback_in_a_fitted_graph(tmp_path):
         browser.close()
 
 
+def test_offline_custom_likelihood_displays_name_shared_with_categorical(tmp_path):
+    with pm.Model(coords={"row": ["A", "B"]}) as model:
+        location = pm.Normal("location", dims="row")
+        pm.CustomDist(
+            "reading",
+            location,
+            class_name="Categorical",
+            logp=lambda value, mu: pm.logp(pm.Cauchy.dist(mu, 1), value),
+            observed=[0.1, 0.4],
+            dims="row",
+        )
+    report = export_html(model, tmp_path / "custom.html", include_observed_points=True)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "reading")
+        distribution = inspector.locator("section", has_text="Model distribution")
+        expect(distribution.get_by_text("Categorical", exact=True)).to_be_visible()
+        expect(distribution).to_contain_text("custom log-likelihood calculation is unavailable")
+        expect(inspector.get_by_role("table", name="Category probabilities")).to_have_count(0)
+        browser.close()
+
+
 def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path):
     dates = ["2026-01-01", "2026-01-02", "2026-01-03"]
     with pm.Model(coords={"feature": ["length", "width"], "date": dates}) as model:

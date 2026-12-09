@@ -15,6 +15,7 @@ from ._coordinates import (
     describe_time_axis,
     model_positions,
 )
+from ._expressions import differential_equation
 
 _FOREST_PROBABILITY = 0.94
 
@@ -200,7 +201,34 @@ def _numeric_draws(raw):
     return numeric, valid
 
 
-def _draw_payload(draws, axes, limit, describe_axis):
+def _solver_time(solver, axes, state_descriptor):
+    time_axis, state_axis = axes.values()
+    if (
+        (time_axis.position, state_axis.position) != (0, 1)
+        or time_axis.model_rows is None
+        or solver.n_times < 2
+    ):
+        return None
+    if state_axis.model_rows is None:
+        # A path uses one saved state across all times. Without model labels,
+        # distinct saved labels suffice to select that state in the report.
+        if state_axis.has_model_labels or state_axis.labels is None:
+            return None
+        keys = set(coordinate_keys(state_descriptor))
+        if None in keys or len(keys) != len(state_descriptor["labels"]):
+            return None
+    times = np.asarray(solver.times, dtype=float)
+    if not np.isfinite(times).all() or np.unique(times).size != times.size:
+        return None
+    order = np.argsort(times)
+    return {
+        "scale": "numeric",
+        "x": times[order].tolist(),
+        "rows": [time_axis.model_rows[index] for index in order],
+    }
+
+
+def _draw_payload(draws, axes, limit, describe_axis, solver):
     if axes is None:
         return None
     selection = select_draws(draws, axes, limit)
@@ -236,13 +264,15 @@ def _draw_payload(draws, axes, limit, describe_axis):
                     axis["saved_keys"] = saved_keys
                 axis["keys"] = model_keys
         descriptors.append(axis)
+    if solver is not None and len(axes) == 2:
+        time = _solver_time(solver, axes, descriptors[1])
     payload = {"total": total, "axes": descriptors, "values": numeric.tolist()}
     if time is not None:
         payload["time"] = time
     return payload
 
 
-def describe_draws(nodes, idata, max_draws, alignment, describe_axis):
+def describe_draws(model, nodes, idata, max_draws, alignment, describe_axis):
     limit = operator.index(max_draws)
     if limit < 0:
         raise ValueError("max_draws must be nonnegative")
@@ -261,7 +291,11 @@ def describe_draws(nodes, idata, max_draws, alignment, describe_axis):
             if node["role"] not in {"Free", "Deterministic"} or name not in dataset.data_vars:
                 continue
             payload = _draw_payload(
-                dataset[name], alignment.axes(dataset, node), limit, describe_axis
+                dataset[name],
+                alignment.axes(dataset, node),
+                limit,
+                describe_axis,
+                differential_equation(model[name]) if node["role"] == "Deterministic" else None,
             )
             if payload is not None:
                 results.setdefault(node["id"], {})[group] = payload

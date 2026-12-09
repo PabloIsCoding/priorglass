@@ -146,7 +146,8 @@ function mathExpression(tree, names, minPrecedence = 0) {
   }
   const parameters = Object.entries(tree.options ?? {}).map(([label, value]) =>
     mathRow(mathIdentifier(label), mathOperator("="), mathOption(value)));
-  return mathCall(op, [...args.map(arg => render(arg)), ...parameters]);
+  const children = [...args.map(arg => render(arg)), ...parameters];
+  return op === "vector" ? mathFence(mathList(children), "[", "]") : mathCall(op, children);
 }
 
 function showEquation(panel, equation, text, stacked) {
