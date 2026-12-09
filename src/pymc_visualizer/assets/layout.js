@@ -296,9 +296,10 @@ function selectGraphLayout(input) {
     }
   }
   candidates.forEach(consider);
-  if (bestScore?.[0] === 0 && bestScore[1] > 0) {
-    // At mixed card heights, a steeper route can clear a taller neighboring box.
-    consider(dagreCandidate(sizes, edges, "network-simplex", rankGap + 24));
+  // Steeper routes can clear neighboring boxes when a rank has mixed heights or many parents.
+  for (const extra of [24, 48, 96]) {
+    if (bestScore?.[0] !== 0 || bestScore[1] === 0) break;
+    consider(dagreCandidate(sizes, edges, "network-simplex", rankGap + extra));
   }
   if (bestScore?.[0] === 0) return JSON.stringify(best);
 

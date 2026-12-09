@@ -19,6 +19,93 @@ def payload(report):
     return json.loads(match[1])
 
 
+@pytest.mark.parametrize("saved_labels", [["second", "first"], ["second", "second"]])
+def test_categorical_likelihood_only_uses_unambiguous_named_probabilities(tmp_path, saved_labels):
+    with pm.Model(coords={"category": ["first", "second"]}) as model:
+        p = pm.Dirichlet("p", a=[1, 1], dims="category")
+        pm.Categorical("outcomes", p=p, observed=[0, 1, 1])
+        pm.Multinomial("counts", n=4, p=p, observed=[1, 3], dims="category")
+    idata = az.from_dict(
+        posterior={"p": [[[0.7, 0.3]]]},
+        coords={"category": saved_labels},
+        dims={"p": ["category"]},
+    )
+    path = tmp_path / "categories.html"
+    report = payload(export_html(model, path, idata=idata, max_values=0).read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    assert nodes["outcomes"]["summary"] is nodes["counts"]["summary"] is None
+    category_source = nodes["outcomes"]["categories"]
+    assert category_source["axes"] == [{"name": "category", "labels": ["first", "second"]}]
+    if saved_labels[0] != saved_labels[1]:
+        assert category_source["sources"] == {"posterior": [[1, 0]]}
+        assert nodes["outcomes"]["has_posterior"]
+    else:
+        assert category_source["sources"] == {}
+        assert "has_posterior" not in nodes["outcomes"]
+
+    limited = payload(export_html(model, path, idata=idata, max_draws=0).read_text())
+    nodes = {node["name"]: node for node in limited["nodes"]}
+    assert "draws" not in limited
+    assert nodes["outcomes"]["categories"]["sources"] == {}
+    assert nodes["counts"]["summary"]["category_totals"]["counts"] == [1, 3]
+
+
+@pytest.mark.parametrize(
+    ("posterior", "has_draws"),
+    [
+        pytest.param([[np.nan, np.nan]], False, id="missing"),
+        pytest.param([[np.nan, 0.6], [0.4, np.nan]], True, id="incomplete-vectors"),
+        pytest.param([[0.4, 0.4], [-0.2, 1.2]], True, id="invalid-probabilities"),
+    ],
+)
+def test_unusable_categorical_posterior_leaves_valid_prior_available(
+    tmp_path, posterior, has_draws
+):
+    with pm.Model(coords={"category": ["first", "second"]}) as model:
+        p = pm.Dirichlet("p", a=[1, 1], dims="category")
+        pm.Categorical("outcomes", p=p, observed=[0, 1, 1])
+    idata = az.from_dict(
+        prior={"p": [[[0.4, 0.6]]]},
+        posterior={"p": [posterior]},
+        coords=model.coords,
+        dims={"p": ["category"]},
+    )
+    report = payload(export_html(model, tmp_path / "categories.html", idata=idata).read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    assert nodes["p"].get("has_posterior", False) == has_draws
+    outcome = nodes["outcomes"]
+    assert "has_posterior" not in outcome
+    assert set(outcome["categories"]["sources"]) == {"prior"}
+
+
+@pytest.mark.parametrize("observation_dim", [None, "other"])
+def test_categorical_draws_use_probability_rows_only_with_compatible_observations(
+    tmp_path, observation_dim
+):
+    coords = {"site": ["South", "North"], "species": ["oak", "pine"]}
+    with pm.Model(coords={**coords, "other": ["one", "two"]}) as model:
+        p = pm.Dirichlet("p", a=[1, 1], dims=("site", "species"))
+        pm.Categorical("outcomes", p=p, observed=[0, 1], dims=observation_dim)
+    idata = az.from_dict(
+        posterior={"p": [[[[0.25, 0.75], [0.6, 0.4]]]]},
+        coords=coords,
+        dims={"p": ["site", "species"]},
+    )
+    idata.posterior = idata.posterior.isel(site=[1, 0], species=[1, 0])
+    report = payload(export_html(model, tmp_path / "sites.html", idata=idata).read_text())
+    outcome = next(node for node in report["nodes"] if node["name"] == "outcomes")
+    if observation_dim is not None:
+        assert "categories" not in outcome
+        return
+    assert "categories" in outcome
+    table = outcome["categories"]
+    assert [axis["labels"] for axis in table["axes"]] == [coords["site"], coords["species"]]
+    rows, categories = table["sources"]["posterior"]
+    series = report["draws"][table["variable"]]["posterior"]["values"]
+    displayed = np.asarray(series).reshape(2, 2)[np.ix_(rows, categories)]
+    np.testing.assert_allclose(displayed, [[0.25, 0.75], [0.6, 0.4]])
+
+
 @pytest.mark.parametrize("batched", [False, True])
 def test_zero_inflated_poisson_displays_component_weights_before_fitting(tmp_path, batched):
     with pm.Model() as model:

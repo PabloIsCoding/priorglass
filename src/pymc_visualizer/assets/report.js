@@ -400,8 +400,81 @@ function showDataSummary(node) {
       }),
       ...metrics.map(([label, value]) => [label, number(value)]),
     ], "summary-stats");
+    if (summary.category_totals) {
+      const { name, labels, counts } = summary.category_totals;
+      description(section("Observed counts by " + name),
+        labels.map((label, index) => [label, counts[index].toLocaleString()]), "summary-stats");
+    }
   }
   return plot;
+}
+
+function showCategories(node, before, state) {
+  const { variable, axes, sources } = node.categories;
+  const category = axes.at(-1);
+  const row = axes.length === 2 ? axes[0] : null;
+  const source = !before && sources.posterior ? "posterior" : "prior";
+  const order = sources[source];
+  const data = order && model.draws[variable][source];
+  const panel = section("Category probabilities");
+  const controls = append(panel, "div", undefined, "draw-coordinates");
+  const rowSelect = data && row && drawSelector(controls, row.name, row.labels);
+  if (rowSelect) rowSelect.selectedIndex = state.row ?? 0;
+  let draw;
+  const retained = data?.values[0].length;
+  if (retained > 1) {
+    const field = append(controls, "label", undefined, "draw-field");
+    append(field, "span", "Retained draw");
+    draw = append(field, "input");
+    draw.type = "number";
+    draw.min = "1";
+    draw.max = String(retained);
+    draw.value = String(Math.min(state.draw ?? 1, retained));
+  }
+  const status = append(panel, "p", undefined, "muted");
+  status.setAttribute("role", "status");
+  const table = append(panel, "table", undefined, "category-table");
+  table.setAttribute("aria-label", "Category probabilities");
+  const headers = append(append(table, "thead"), "tr");
+  for (const label of [category.name, "Likelihood index", ...(data ? ["Probability"] : [])]) {
+    append(headers, "th", label).scope = "col";
+  }
+  const body = append(table, "tbody");
+  const cells = category.labels.map((label, index) => {
+    const entry = append(body, "tr");
+    append(entry, "th", label).scope = "row";
+    append(entry, "td", String(index));
+    return data ? append(entry, "td") : null;
+  });
+  if (!data) {
+    status.textContent = "No aligned probability draws in this view.";
+    return;
+  }
+  const footer = append(append(table, "tfoot"), "tr");
+  const totalLabel = append(footer, "th", "Total");
+  totalLabel.scope = "row";
+  totalLabel.colSpan = 2;
+  const totalCell = append(footer, "td");
+  function update() {
+    const index = draw?.valueAsNumber ?? 1;
+    const rowIndex = rowSelect?.selectedIndex ?? 0;
+    const start = row ? order[0][rowIndex] * category.labels.length : 0;
+    const values = order.at(-1).map(offset => data.values[start + offset][index - 1]);
+    const total = values.reduce((sum, value) => sum + value, 0);
+    const valid = values.every(value => Number.isFinite(value) && value >= 0 && value <= 1)
+      && Math.abs(total - 1) < 1e-6;
+    const title = source === "posterior" ? "Posterior" : "Prior";
+    status.textContent = valid
+      ? title + " draw " + index + " of " + retained + " retained"
+      : "This retained draw and coordinate do not have a complete probability vector.";
+    cells.forEach((cell, i) => { cell.textContent = valid ? values[i].toPrecision(8) : "—"; });
+    totalCell.textContent = valid ? total.toPrecision(8) : "—";
+    state.row = rowIndex;
+    if (Number.isInteger(index) && index >= 1 && index <= retained) state.draw = index;
+  }
+  rowSelect?.addEventListener("change", update);
+  draw?.addEventListener("input", update);
+  update();
 }
 
 function mathDistributionParameter(parameter) {
@@ -538,6 +611,7 @@ function showNode(node, trigger, switching = false) {
     const dependencies = section("Depends on");
     append(dependencies, "p", parents.map(edge => nodes.get(edge.source).name).join(", "));
   }
+  if (node.categories) showCategories(node, before, controls.categories ??= {});
 
   if (!inspector.open) inspector.show();
   sizeInspectorEquations();

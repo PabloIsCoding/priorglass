@@ -44,6 +44,45 @@ def assert_graph_fits(graph):
     }""")
 
 
+def test_offline_categorical_prior_fallback_in_a_fitted_graph(tmp_path):
+    coords = {"site": ["South", "North"], "species": ["oak", "pine"]}
+    with pm.Model(coords=coords) as model:
+        p = pm.Dirichlet("p", a=[1, 1], dims=("site", "species"))
+        pm.Categorical("outcomes", p=p, observed=[0, 1])
+        pm.Normal("offset")
+    idata = az.from_dict(
+        prior={"p": [[[[0.25, 0.75], [0.6, 0.4]]]]},
+        posterior={"p": np.full((1, 1, 2, 2), np.nan), "offset": [[0.8]]},
+        coords=coords,
+        dims={"p": ["site", "species"]},
+    )
+    idata.prior = idata.prior.isel(site=[1, 0], species=[1, 0]).transpose(
+        "chain", "draw", "species", "site"
+    )
+    report = export_html(model, tmp_path / "categories.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        graph_view = page.get_by_role("group", name="Model view")
+        expect(graph_view.get_by_role("button", name="After fitting")).to_have_attribute(
+            "aria-pressed", "true"
+        )
+        inspector = open_variable(page, "outcomes")
+        table = inspector.get_by_role("table", name="Category probabilities")
+        status = inspector.locator("section", has_text="Category probabilities").get_by_role(
+            "status"
+        )
+        expect(status).to_have_text("Prior draw 1 of 1 retained")
+        expect(table.locator("tbody th")).to_have_text(["oak", "pine"])
+        row = inspector.get_by_role("combobox", name="site")
+        for label, probabilities in [("South", [0.25, 0.75]), ("North", [0.6, 0.4])]:
+            row.select_option(label=label)
+            cells = table.locator("tbody td:last-child").all_text_contents()
+            np.testing.assert_allclose(list(map(float, cells)), probabilities)
+        browser.close()
+
+
 def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path):
     dates = ["2026-01-01", "2026-01-02", "2026-01-03"]
     with pm.Model(coords={"feature": ["length", "width"], "date": dates}) as model:

@@ -14,6 +14,7 @@ class Entry:
     source: str
     citation: str
     data: str
+    known_draws: Callable | None = None
 
 
 LINEAR_URL = (
@@ -22,6 +23,15 @@ LINEAR_URL = (
 )
 LINEAR_CITATION = "PyMC v5.23.0 · GLM: Linear regression · Estimating the model · Thomas Wiecki"
 LINEAR_DATA = "The tutorial's 200 simulated observations (seed 8927, normal noise SD 0.5)."
+FOREST_URL = (
+    "https://www.pymc.io/projects/examples/en/latest/mixture_models/"
+    "dirichlet_mixture_of_multinomials.html"
+)
+FOREST_CITATION = "PyMC Examples · Dirichlet mixtures of multinomials · October 5, 2023 revision"
+FOREST_DATA = (
+    "PyMC 5 adaptation with the tutorial priors and synthetic counts for two forests and three "
+    "species. The species dimension is named species."
+)
 
 ENTRIES = {
     "linear-regression": Entry(
@@ -85,5 +95,31 @@ ENTRIES = {
         "PyMC Examples · Censored Data Models · Model 2 · April 25, 2026 revision",
         "PyMC 5 adaptation with four synthetic recorded values (−1, −1, 0.3, 1) "
         "and censoring bounds −1 and 1. The prior scales follow the tutorial's bound spacing.",
+    ),
+    "forest-counts-explicit": Entry(
+        "Forest counts with explicit probabilities",
+        models.forest_counts,
+        FOREST_URL + "#dirichlet-multinomial-model-explicit-mixture",
+        FOREST_CITATION + " · Explicit mixture",
+        FOREST_DATA,
+        models.forest_draws,
+    ),
+    "forest-counts-marginalized": Entry(
+        "Marginalized forest counts",
+        partial(models.forest_counts, marginalized=True),
+        FOREST_URL + "#dirichlet-multinomial-model-marginalized",
+        FOREST_CITATION + " · Marginalized",
+        FOREST_DATA,
+    ),
+    "ordinal-trolley": Entry(
+        "Ordinal trolley responses",
+        models.ordinal_trolley,
+        "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
+        "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_11.ipynb",
+        "Statistical Rethinking with Python and PyMC3 · Chapter 11 · Model m11_2 (Code 11.13)",
+        "PyMC 5 adaptation with three synthetic survey responses. Uses fixed increasing initial "
+        "cutpoints and names the predictor phi, the cumulative probabilities p_cum, and the "
+        "category probabilities p. Response labels 1–7 map to Categorical indices 0–6.",
+        models.trolley_draws,
     ),
 }

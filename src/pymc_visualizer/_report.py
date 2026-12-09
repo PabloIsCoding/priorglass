@@ -10,6 +10,7 @@ from string import Template
 from arviz import InferenceData
 from pymc import Model
 
+from ._categories import describe_categories
 from ._coordinates import describe_coordinates, describe_model_coordinates
 from ._draws import DrawAlignment, describe_draws, describe_forests
 from ._expressions import coefficient_feature_dims
@@ -29,6 +30,7 @@ def _mark_fitted_nodes(nodes, draws, relationships):
         posterior = draws.get(node["id"], {}).get("posterior", {})
         if (
             posterior.get("forest")
+            or "posterior" in node.get("categories", {}).get("sources", {})
             or any(value is not None for row in posterior.get("values", []) for value in row)
             or any(
                 "posterior" in entry.get("predictive", {})
@@ -77,6 +79,7 @@ def export_html(
     )
     alignment = DrawAlignment(model.coords, feature_dims)
     draws = describe_draws(description["nodes"], idata, max_draws, alignment, draw_axis)
+    describe_categories(model, description["nodes"], draws, idata, alignment, model_axis)
     if draws:
         description["draws"] = draws
     functions = describe_relationships(

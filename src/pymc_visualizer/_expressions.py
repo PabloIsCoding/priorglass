@@ -4,7 +4,7 @@ import numpy as np
 from pytensor.compile.ops import ViewOp
 from pytensor.graph import ancestors
 from pytensor.scalar.basic import ScalarConstant
-from pytensor.tensor.basic import ScalarFromTensor, TensorFromScalar
+from pytensor.tensor.basic import Alloc, Join, ScalarFromTensor, TensorFromScalar
 from pytensor.tensor.blockwise import Blockwise
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.math import Dot, Sum
@@ -168,6 +168,19 @@ def _expression(var, refs, budget, constants):
     inputs = var.owner.inputs
     if isinstance(op, ViewOp | ScalarFromTensor | TensorFromScalar):
         return _expression(inputs[0], refs, budget, constants)
+    if isinstance(op, Join):
+        axis, *arrays = inputs
+        if isinstance(axis, TensorConstant):
+            return {
+                "op": "concatenate",
+                "args": [_expression(arg, refs, budget, constants) for arg in arrays],
+                "options": {"axis": int(axis.data)},
+            }
+    if isinstance(op, Alloc):
+        return {
+            "op": "alloc",
+            "args": [_expression(arg, refs, budget, constants) for arg in inputs],
+        }
     if isinstance(op, Subtensor | AdvancedSubtensor | AdvancedSubtensor1):
         indices = get_idx_list(inputs, getattr(op, "idx_list", None))
         args = [_expression(inputs[0], refs, budget, constants)]

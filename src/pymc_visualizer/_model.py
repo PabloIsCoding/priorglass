@@ -8,7 +8,9 @@ import numpy as np
 from pymc.distributions import mixture
 from pymc.distributions.censored import CensoredRV
 from pymc.distributions.distribution import DiracDeltaRV
+from pymc.distributions.multivariate import DirichletMultinomialRV
 from pymc.distributions.timeseries import RandomWalkRV
+from pymc.distributions.transforms import Ordered
 from pytensor.graph import ancestors
 from pytensor.raise_op import Assert
 from pytensor.scalar.basic import Cast, ScalarConstant, Second, Sub
@@ -30,7 +32,12 @@ _PARAMETER_NAMES = {
     random_ops.BernoulliRV: ("p",),
     random_ops.BetaRV: ("alpha", "beta"),
     random_ops.BinomialRV: ("n", "p"),
+    random_ops.CategoricalRV: ("p",),
+    random_ops.DirichletRV: ("a",),
+    DirichletMultinomialRV: ("n", "a"),
     random_ops.HalfNormalRV: ("loc", "sigma"),
+    random_ops.LogNormalRV: ("mu", "sigma"),
+    random_ops.MultinomialRV: ("n", "p"),
     random_ops.NormalRV: ("mu", "sigma"),
     random_ops.PoissonRV: ("mu",),
     random_ops.StudentTRV: ("nu", "mu", "sigma"),
@@ -438,6 +445,17 @@ def _censoring_counts(values, bounds):
     return counts
 
 
+def _category_totals(values, dims, coords, describe_axis):
+    dim = dims[-1] if len(dims) == values.ndim else None
+    labels = coords.get(dim)
+    if labels is None or len(labels) == 0 or len(labels) != values.shape[-1]:
+        return None
+    totals = (
+        np.where(np.isfinite(values), values, 0).reshape(-1, len(labels)).sum(axis=0, dtype=object)
+    )
+    return {"name": dim, "labels": describe_axis(labels)["labels"], "counts": totals.tolist()}
+
+
 def describe_model(model, max_values, constants, describe_axis):
     max_values = operator.index(max_values)
     if max_values < 0:
@@ -487,10 +505,15 @@ def describe_model(model, max_values, constants, describe_axis):
             shape = values.shape
             if max_values > 0:
                 summary = _numeric_summary(values)
-                if summary is not None and role == "Observed" and type(var.owner.op) is CensoredRV:
-                    _, *bounds = var.owner.inputs
-                    if counts := _censoring_counts(values, bounds):
-                        summary["censoring"] = counts
+                if summary is not None and role == "Observed":
+                    op = var.owner.op
+                    if type(op) is CensoredRV:
+                        _, *bounds = var.owner.inputs
+                        if counts := _censoring_counts(values, bounds):
+                            summary["censoring"] = counts
+                    if isinstance(op, random_ops.MultinomialRV | DirichletMultinomialRV):
+                        if totals := _category_totals(values, dims, model.coords, describe_axis):
+                            summary["category_totals"] = totals
         if shape is None and (static_shape := getattr(var.type, "shape", None)) is not None:
             shape = list(static_shape)
             for index, dim in enumerate(dims[: len(shape)]):
@@ -509,6 +532,7 @@ def describe_model(model, max_values, constants, describe_axis):
                 var, {key: node_id for key, node_id in refs.items() if key is not var}, constants
             )
         if role in {"Free", "Observed"}:
+            transform = model.rvs_to_transforms.get(var)
             if var.owner and isinstance(var.owner.op, RandomWalkRV):
                 distribution = _walk_distribution(var, shape, refs, names_by_id)
             else:
@@ -516,12 +540,18 @@ def describe_model(model, max_values, constants, describe_axis):
                     var,
                     refs,
                     names_by_id,
-                    not parents,
+                    not parents and not isinstance(transform, Ordered),
                     shape,
                     dims,
                     model.coords,
                     constants,
                     describe_axis,
+                )
+            if distribution and isinstance(transform, Ordered):
+                order = "increasing" if transform.ascending else "decreasing"
+                positive = " and positive" if transform.positive else ""
+                distribution["explanation"] = (
+                    f"The model constrains the values to be {order}{positive}."
                 )
         nodes.append(
             {

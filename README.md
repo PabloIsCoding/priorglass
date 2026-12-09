@@ -24,6 +24,8 @@ The exporter evaluates PyMC’s log probability on a grid using its inverse CDF 
 
 For a zero-inflated Poisson likelihood, the inspector shows the probability of a structural zero, the weight of the Poisson component, and its rate. A censored likelihood shows its base distribution and recording bounds. The observed summary counts readings at each bound when its values are available at export.
 
+Multinomial and Dirichlet-multinomial observations with labeled categories show the observed totals by category. For a Categorical likelihood with a named, dimensioned probability vector or row-by-category matrix, the inspector lists category labels in likelihood index order. When that probability variable has aligned draws, select a row and retained draw to see the full vector.
+
 Data histograms and statistics use all finite entries across the variable's dimensions. The inspector typesets formulas and known distributions using the browser's native math layout. It widens to fit longer equations while keeping the graph visible. On narrow screens, long formulas wrap and distributions can show their parameter definitions on separate lines. Focus an equation to scroll horizontally when a term is wider than the panel. Open **Plain text** to copy an expression with its original PyMC names. The inspector identifies unsupported operations alongside the affected expression.
 
 Pass `max_values=0` to omit data and observation summaries when sharing a report. You can try the regression example after setting up the development environment.
@@ -107,6 +109,8 @@ uv run python examples/gallery/build.py radon
 The second command regenerates just the radon report and updates its index entry. Where the gallery uses draws, it verifies the visualizations with short, seeded runs. You can move the gallery directory and open it offline.
 
 In **Zero-inflated Poisson**, open `y_obs` to see the two ways a zero can arise. In **Censored Normal**, open `obs` to see how measurements outside the bounds are recorded. Both reports use synthetic observations and open before fitting.
+
+In the two forest reports, open `counts` to compare observed species totals. In the explicit report, follow `frac` and `conc` through `p`, then select **South** and **oak** on `p`. In **Ordinal trolley responses**, open `resp_obs` and select **Action and intention** to see a retained draw’s seven probabilities. Follow `p` and `p_cum` back to the ordered cutpoints and the row’s predictor.
 
 ## Development
 

@@ -2,6 +2,9 @@
 
 import numpy as np
 import pymc as pm
+import pytensor
+import pytensor.tensor as pt
+from arviz import from_dict
 
 DATA_SEED = 8927
 
@@ -110,3 +113,92 @@ def censored_normal():
         sigma = pm.HalfNormal("sigma", scale)
         pm.Censored("obs", pm.Normal.dist(mu, sigma), lower=lower, upper=upper, observed=observed)
     return model, observed
+
+
+def forest_counts(*, marginalized=False):
+    observed = np.array([[7, 2, 1], [2, 5, 3]])
+    coords = {"forest": ("North", "South"), "species": ("pine", "oak", "ebony")}
+    dims = ("forest", "species")
+    with pm.Model(coords=coords) as model:
+        frac = pm.Dirichlet("frac", a=np.ones(len(coords["species"])), dims="species")
+        conc = pm.LogNormal("conc", mu=1, sigma=1)
+        if marginalized:
+            pm.DirichletMultinomial("counts", n=10, a=frac * conc, observed=observed, dims=dims)
+        else:
+            p = pm.Dirichlet("p", a=frac * conc, dims=dims)
+            pm.Multinomial("counts", n=10, p=p, observed=observed, dims=dims)
+    return model, observed
+
+
+def forest_draws(model):
+    p = np.array(
+        [[[0.60, 0.30, 0.10], [0.15, 0.55, 0.30]], [[0.65, 0.20, 0.15], [0.30, 0.40, 0.30]]]
+    )
+    idata = from_dict(
+        posterior={"p": p[None, ...]}, coords=model.coords, dims={"p": ["forest", "species"]}
+    )
+    idata.posterior = idata.posterior.sel(
+        forest=["South", "North"], species=["ebony", "pine", "oak"]
+    )
+    idata.posterior = idata.posterior.transpose("chain", "draw", "species", "forest")
+    return idata
+
+
+def ordinal_trolley():
+    response = np.array([1, 4, 7])
+    row_count = len(response)
+    coords = {
+        "scenario": ("Baseline", "Action and intention", "Action and contact"),
+        "cutpoint": range(1, 7),
+        "cumulative boundary": range(8),
+        "response": range(1, 8),
+    }
+    with pm.Model(coords=coords) as model:
+        action = pm.Data("action", [0, 1, 1], dims="scenario")
+        intention = pm.Data("intention", [0, 1, 0], dims="scenario")
+        contact = pm.Data("contact", [0, 0, 1], dims="scenario")
+        a = pm.Normal(
+            "a",
+            0,
+            10,
+            transform=pm.distributions.transforms.Ordered(),
+            initval=np.linspace(-2, 2, 6),
+            dims="cutpoint",
+        )
+        bA = pm.Normal("bA", 0, 10)
+        bI = pm.Normal("bI", 0, 10)
+        bC = pm.Normal("bC", 0, 10)
+        phi = pm.Deterministic("phi", bA * action + bI * intention + bC * contact, dims="scenario")
+        cumulative = pt.sigmoid(a[None, :] - phi[:, None])
+        p_cum = pm.Deterministic(
+            "p_cum",
+            pt.concatenate([pt.zeros((row_count, 1)), cumulative, pt.ones((row_count, 1))], axis=1),
+            dims=("scenario", "cumulative boundary"),
+        )
+        p = pm.Deterministic("p", p_cum[:, 1:] - p_cum[:, :-1], dims=("scenario", "response"))
+        pm.Categorical("resp_obs", p=p, observed=response - 1, dims="scenario")
+    return model, response - 1
+
+
+def trolley_draws(model):
+    inputs = ("a", "bA", "bI", "bC")
+    outputs = ("phi", "p_cum", "p")
+    points = [
+        ([-2.0, -1.2, -0.4, 0.3, 1.1, 2.4], -0.75, 0.25, -1.25),
+        ([-1.8, -0.8, 0.0, 0.6, 1.2, 2.7], -0.50, -0.25, -1.50),
+    ]
+    evaluate = pytensor.function(
+        [model[name] for name in inputs], [model[name] for name in outputs]
+    )
+    values = [(*point, *evaluate(*point)) for point in points]
+    samples = dict(zip(inputs + outputs, zip(*values, strict=True), strict=True))
+    idata = from_dict(
+        posterior={name: np.array(values)[None, ...] for name, values in samples.items()},
+        coords=model.coords,
+        dims={name: list(dims) for name, dims in model.named_vars_to_dims.items()},
+    )
+    idata.posterior = idata.posterior.sel(
+        scenario=["Action and contact", "Baseline", "Action and intention"],
+        response=[7, 2, 5, 1, 6, 3, 4],
+    ).transpose("chain", "draw", "response", "scenario", "cumulative boundary", "cutpoint")
+    return idata

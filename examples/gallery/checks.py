@@ -7,11 +7,11 @@ from arviz import hdi
 
 def observed_summary(node, observed):
     assert node["role"] == "Observed"
-    assert node["shape"] == [len(observed)]
+    assert node["shape"] == list(observed.shape)
     stats = node["summary"]["stats"]
-    assert stats["count"] == len(observed)
+    assert stats["count"] == observed.size
     assert stats["excluded"] == 0
-    assert sum(node["summary"]["histogram"]["y"]) == len(observed)
+    assert sum(node["summary"]["histogram"]["y"]) == observed.size
     expected = [
         observed.mean(),
         np.median(observed),
@@ -267,6 +267,80 @@ def check_report(key, payload, observations, idata, limit):
             "Open obs for the base Normal, the two censoring bounds, and their recording rule. "
             "The summary shows four readings, with two at the lower bound and one at the upper."
         )
+    elif key.startswith("forest-counts"):
+        counts = nodes["counts"]
+        observed_summary(counts, observations)
+        assert counts["dims"] == ["forest", "species"]
+        assert counts["summary"]["category_totals"] == {
+            "name": "species",
+            "labels": ["pine", "oak", "ebony"],
+            "counts": observations.sum(axis=0).tolist(),
+        }
+        family = counts["distribution"]["family"]
+        parameters = {
+            param["name"]: param["expression"] for param in counts["distribution"]["parameters"]
+        }
+        assert parameters["n"] == "10"
+        if key == "forest-counts-explicit":
+            edge_set({("frac", "p"), ("conc", "p"), ("p", "counts")})
+            assert family == "Multinomial" and parameters["p"] == "p"
+            assert nodes["p"]["distribution"]["parameters"][0]["expression"] == "frac * conc"
+            verified(
+                "Follow frac and conc into the Dirichlet p, then p into the Multinomial counts."
+            )
+            if idata is not None:
+                posterior = draws("p", "posterior")
+                forest, species = posterior["axes"]
+                assert (forest["name"], species["name"]) == ("forest", "species")
+                assert posterior["values"][
+                    forest["labels"].index("South") * 3 + species["labels"].index("oak")
+                ] == [0.55, 0.4]
+                verified(
+                    "On p after fitting, select South and oak to see the known draws 0.55 and 0.40."
+                )
+        else:
+            edge_set({("frac", "counts"), ("conc", "counts")})
+            assert family == "DirichletMultinomial" and parameters["a"] == "frac * conc"
+            assert "p" not in nodes
+            verified(
+                "Open counts and follow frac and conc into its Dirichlet-multinomial concentration."
+            )
+        verified("The six count entries sum to 9 pine, 7 oak, and 4 ebony trees in both models.")
+    elif key == "ordinal-trolley":
+        outcome = nodes["resp_obs"]
+        observed_summary(outcome, observations)
+        assert observations.tolist() == [0, 3, 6]
+        assert outcome["distribution"]["family"] == "Categorical"
+        assert outcome["distribution"]["parameters"][0]["expression"] == "p"
+        edge_set(
+            {(name, "phi") for name in ("bA", "bI", "bC", "action", "intention", "contact")}
+            | {("a", "p_cum"), ("phi", "p_cum"), ("p_cum", "p"), ("p", "resp_obs")}
+        )
+        assert "sigmoid" in nodes["p_cum"]["formula"]
+        assert nodes["p"]["formula"] == "p_cum[:, 1:] - p_cum[:, :-1]"
+        categories = outcome["categories"]
+        assert categories["axes"][-1]["labels"] == list("1234567")
+        verified(
+            "On resp_obs, read the 1–7 response labels and their 0–6 Categorical indices. "
+            "Trace p back to the cumulative probabilities p_cum, cutpoints a, and predictor phi."
+        )
+        if idata is None:
+            assert not categories["sources"]
+        else:
+            cutpoints = np.array([-2.0, -1.2, -0.4, 0.3, 1.1, 2.4])
+            predictor = -0.75 + 0.25
+            cumulative = 1 / (1 + np.exp(-(cutpoints - predictor)))
+            expected = np.diff(np.r_[0, cumulative, 1])
+            row, order = categories["sources"]["posterior"]
+            values = np.asarray(draws("p", "posterior")["values"]).reshape(3, 7, -1)
+            actual = values[row[1], order, 0]
+            np.testing.assert_allclose(actual, expected)
+            np.testing.assert_allclose(actual.sum(), 1)
+            verified(
+                "Select Action and intention on resp_obs. Draw 1 shows all seven probabilities "
+                f"from the adjacent cumulative differences, with endpoints {actual[0]:.6f} "
+                f"and {actual[-1]:.6f} and a total of 1."
+            )
     else:
         edge_set(
             {

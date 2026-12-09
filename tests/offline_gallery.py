@@ -415,6 +415,76 @@ def inspect_censored_normal(page):
         expect(term.locator("xpath=following-sibling::dd[1]")).to_have_text(count)
 
 
+def inspect_forest_counts(page, marginalized):
+    counts = select_variable(page, "counts")
+    distribution = counts.locator("section", has_text="Model distribution").locator("math")
+    expect(distribution).to_contain_text("DirichletMultinomial" if marginalized else "Multinomial")
+    expect(distribution).to_contain_text("n=10")
+    expect(distribution).to_contain_text("a=frac·conc" if marginalized else "p=p")
+    totals = counts.locator("section", has_text="Observed counts by species")
+    expect(totals.locator("dt")).to_have_text(["pine", "oak", "ebony"])
+    expect(totals.locator("dd")).to_have_text(["9", "7", "4"])
+    expected_parents = "conc, frac" if marginalized else "p"
+    expect(counts.locator("section", has_text="Depends on").locator("p")).to_have_text(
+        expected_parents
+    )
+    if marginalized:
+        page.keyboard.press("Escape")
+        page.get_by_role("button", name="Variables", exact=True).click()
+        expect(
+            page.get_by_role("navigation").get_by_role("button", name="p", exact=True)
+        ).to_have_count(0)
+        return
+    probability = select_variable(page, "p")
+    expect(probability.locator("math")).to_contain_text("Dirichlet(a=frac·conc)")
+    probability.get_by_role("combobox", name="forest").select_option(label="South")
+    probability.get_by_role("combobox", name="species").select_option(label="oak")
+    plot = probability.locator(".js-plotly-plot")
+    assert plot.evaluate("el => Array.from(el.data[0].x)") == [0.55, 0.4]
+
+
+def inspect_trolley(page):
+    outcome = select_variable(page, "resp_obs")
+    expect(outcome.locator("math")).to_contain_text("Categorical(p=p)")
+    table = outcome.get_by_role("table", name="Category probabilities")
+    expect(table.locator("tbody th")).to_have_text(list("1234567"))
+    expect(table.locator("tbody td:nth-child(2)")).to_have_text(list("0123456"))
+    scenario = outcome.get_by_role("combobox", name="scenario")
+    scenario.select_option(label="Action and intention")
+    status = outcome.locator("section", has_text="Category probabilities").get_by_role("status")
+    expect(status).to_have_text("Posterior draw 1 of 2 retained")
+    draw = outcome.get_by_role("spinbutton", name="Retained draw")
+    for i, cutpoints, predictor in [
+        (1, [-2.0, -1.2, -0.4, 0.3, 1.1, 2.4], -0.5),
+        (2, [-1.8, -0.8, 0.0, 0.6, 1.2, 2.7], -0.75),
+    ]:
+        draw.fill(str(i))
+        cumulative = 1 / (1 + np.exp(-(np.array(cutpoints) - predictor)))
+        displayed = list(map(float, table.locator("tbody td:last-child").all_text_contents()))
+        np.testing.assert_allclose(displayed, np.diff(np.r_[0, cumulative, 1]), atol=1e-8)
+        assert abs(sum(displayed) - 1) < 5e-8
+        assert float(table.locator("tfoot td").inner_text()) == 1
+    view = page.get_by_role("group", name="Model view")
+    view.get_by_role("button", name="Before fitting").click()
+    expect(status).to_have_text("No aligned probability draws in this view.")
+    expect(table.get_by_role("columnheader", name="Probability", exact=True)).to_have_count(0)
+    view.get_by_role("button", name="After fitting").click()
+    expect(scenario.locator("option:checked")).to_have_text("Action and intention")
+    expect(draw).to_have_value("2")
+
+    p = select_variable(page, "p")
+    expect(p.locator("math")).to_contain_text("p_cum[:,1:]−p_cum[:,:−1]")
+    cumulative = select_variable(page, "p_cum")
+    expect(cumulative.locator("math")).to_contain_text("sigmoid(a−dimshuffle(φ")
+    expect(cumulative.locator("math")).to_contain_text("alloc(0.0,3,1)")
+    expect(cumulative.locator("math")).to_contain_text("alloc(1.0,3,1)")
+    cutpoints = select_variable(page, "a")
+    expect(cutpoints).to_contain_text("The model constrains the values to be increasing.")
+    predictor = select_variable(page, "phi")
+    for term in ("bA·action", "bI·intention", "bC·contact"):
+        expect(predictor.locator("math")).to_contain_text(term)
+
+
 def test_moved_gallery_offline(tmp_path):
     gallery = tmp_path / "moved"
     copytree(
@@ -432,6 +502,11 @@ def test_moved_gallery_offline(tmp_path):
         "Stochastic volatility": inspect_volatility,
         "Zero-inflated Poisson": inspect_zero_inflated_poisson,
         "Censored Normal": inspect_censored_normal,
+        "Forest counts with explicit probabilities": lambda page: inspect_forest_counts(
+            page, False
+        ),
+        "Marginalized forest counts": lambda page: inspect_forest_counts(page, True),
+        "Ordinal trolley responses": inspect_trolley,
     }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()

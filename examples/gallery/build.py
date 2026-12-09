@@ -23,7 +23,12 @@ OUTPUT = Path(__file__).resolve().parents[2] / "reports" / "gallery"
 
 def sample(model, entry):
     with model:
-        if entry in {"coal-disasters", "zero-inflated-poisson", "censored-normal"}:
+        if entry in {
+            "coal-disasters",
+            "zero-inflated-poisson",
+            "censored-normal",
+            "forest-counts-marginalized",
+        }:
             return None, "Model only"
         if entry == "stochastic-volatility":
             prior = pm.sample_prior_predictive(
@@ -90,21 +95,32 @@ def build(key, output):
     report_written = False
     try:
         model, observations = entry.build()
-        idata, draws = sample(model, key)
-        report = export_html(
-            model,
-            output / f"{key}.html",
-            idata=idata,
-            include_predictive=key == "radon",
-            include_observed_points=key.startswith("linear-regression") or key == "coal-disasters",
-            max_draws=MAX_DRAWS,
-        )
-        report_written = True
-        match = re.search(
-            r'<script id="model-data" type="application/json">(.*?)</script>',
-            report.read_text(encoding="utf-8"),
-        )
-        checks = check_report(key, json.loads(match[1]), observations, idata, MAX_DRAWS)
+
+        def write_and_check(idata):
+            nonlocal report_written
+            report = export_html(
+                model,
+                output / f"{key}.html",
+                idata=idata,
+                include_predictive=key == "radon",
+                include_observed_points=key.startswith("linear-regression")
+                or key == "coal-disasters",
+                max_draws=MAX_DRAWS,
+            )
+            report_written = True
+            match = re.search(
+                r'<script id="model-data" type="application/json">(.*?)</script>',
+                report.read_text(encoding="utf-8"),
+            )
+            return check_report(key, json.loads(match[1]), observations, idata, MAX_DRAWS)
+
+        if entry.known_draws:
+            write_and_check(None)
+            idata = entry.known_draws(model)
+            draws = "Two known synthetic draws in the posterior group for numerical verification."
+        else:
+            idata, draws = sample(model, key)
+        checks = write_and_check(idata)
     except Exception as error:
         checks = [("failed", f"{type(error).__name__} in {key}. {error}")]
     if any(status == "failed" for status, _ in checks):
