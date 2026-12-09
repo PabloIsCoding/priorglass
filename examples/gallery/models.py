@@ -279,3 +279,52 @@ def cafe_draws(model):
     )
     idata.posterior = idata.posterior.transpose("chain", "draw", "coefficient", "café")
     return idata
+
+
+def spatial_tool_counts():
+    locations = np.array([[0.0, 0.0], [1.0, 0.5], [2.0, 2.5]])
+    squared_distances = np.square(locations[:, None] - locations[None, :]).sum(axis=-1)
+    observed = np.array([14, 8, 21])
+    coords = {
+        "society": ["Harbor", "Reef", "Atoll"],
+        "neighbor": ["Harbor", "Reef", "Atoll"],
+        "record": ["Reef", "Harbor", "Atoll"],
+    }
+    with pm.Model(coords=coords) as model:
+        distances = pm.Data("Dmatsq", squared_distances, dims=("society", "neighbor"))
+        society = pm.Data("society_idx", [1, 0, 2], dims="record")
+        logpop = pm.Data("logpop", [1.5, 2.25, 3.0], dims="record")
+        etasq = pm.HalfCauchy("etasq", 1)
+        rhosq = pm.HalfCauchy("rhosq", 1)
+        cov = etasq * (pt.exp(-rhosq * distances) + 0.01 * pt.eye(len(locations)))
+        g = pm.MvNormal("g", mu=np.zeros(len(locations)), cov=cov, dims="society")
+        a = pm.Normal("a", 0, 10)
+        bp = pm.Normal("bp", 0, 1)
+        log_rate = pm.Deterministic("log_rate", a + g[society] + bp * logpop, dims="record")
+        pm.Poisson("total_tools", pt.exp(log_rate), observed=observed, dims="record")
+    return model, observed
+
+
+def spatial_draws(model):
+    return from_dict(
+        posterior={
+            "g": [[[0.6, -0.75, 0.25], [-0.4, 0.2, 0.9]]],
+            "a": [[1.1, 0.7]],
+            "bp": [[0.35, 0.65]],
+        },
+        coords={"society": ["Atoll", "Harbor", "Reef"]},
+        dims={"g": ["society"]},
+    )
+
+
+def marginal_gp_regression():
+    observed = np.array([1.3, -0.2, -0.8, 1.6])
+    coords = {"point": ["A", "B", "C", "D"], "feature": ["Position"]}
+    with pm.Model(coords=coords) as model:
+        x = pm.Data("X", [[0.0], [0.6], [1.8], [4.1]], dims=("point", "feature"))
+        ell = pm.Gamma("ell", alpha=2, beta=1)
+        eta = pm.HalfCauchy("eta", beta=5)
+        gp = pm.gp.Marginal(cov_func=eta**2 * pm.gp.cov.Matern52(1, ell))
+        sigma = pm.HalfCauchy("sigma", beta=5)
+        gp.marginal_likelihood("y", X=x, y=observed, sigma=sigma, dims="point")
+    return model, observed

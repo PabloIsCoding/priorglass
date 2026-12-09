@@ -28,6 +28,7 @@ def sample(model, entry):
             "zero-inflated-poisson",
             "censored-normal",
             "forest-counts-marginalized",
+            "marginal-gp-regression",
         }:
             return None, "Model only"
         if entry == "stochastic-volatility":

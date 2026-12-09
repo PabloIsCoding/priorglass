@@ -1,8 +1,8 @@
 # Roadmap
 
-Milestones 1–16 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes twelve reports based on PyMC tutorials and Statistical Rethinking.
+Milestones 1–17 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes fourteen reports based on PyMC tutorials and Statistical Rethinking.
 
-**Next up is [milestone 17, explicit and marginalized Gaussian processes](#17-follow-explicit-and-marginalized-gaussian-processes).** Milestone 18 covers models with external calculations.
+**Next up is [milestone 18, external likelihoods and ODE solvers](#18-inspect-models-with-external-likelihoods-and-ode-solvers).**
 
 ## Project history
 
@@ -24,6 +24,7 @@ Milestones 1–16 are complete. The [local gallery](#6-validate-the-visualizer-a
 | [14 · Zero-inflated and censored observations](#14-explain-zero-inflated-and-censored-observations) | Before fitting, readers can see both ways a zero arises in a zero-inflated Poisson model. For censored Normal observations, the inspector shows the base distribution, the recording bounds, and how many readings lie at each limit. |
 | [15 · Category probabilities and counts](#15-trace-category-probabilities-and-counts) | Readers can compare the same observed species totals in the explicit and marginalized forest models. The trolley inspector maps survey responses 1–7 to likelihood indices 0–6 and shows all seven probabilities for a selected scenario and draw. |
 | [16 · Measurement error and correlated group effects](#16-inspect-measurement-error-and-correlated-group-effects) | Readers can compare a region’s recorded measurement and standard error with its latent estimate from a selected draw. In the café report, they can trace the LKJ covariance prior to the paired intercept and slope that determine each café’s morning and afternoon means. |
+| [17 · Explicit and marginalized Gaussian processes](#17-follow-explicit-and-marginalized-gaussian-processes) | In the spatial report, readers can select a society and trace its latent effect into the Poisson log rate. In the marginal regression, the likelihood equation shows how the training function contributes Matérn 5/2 covariance across observations and how measurement noise adds to the diagonal. |
 
 ## 1. Export one model end to end
 

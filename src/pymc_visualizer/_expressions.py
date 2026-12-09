@@ -4,7 +4,7 @@ import numpy as np
 from pytensor.compile.ops import ViewOp
 from pytensor.graph import ancestors
 from pytensor.scalar.basic import ScalarConstant
-from pytensor.tensor.basic import Alloc, Join, ScalarFromTensor, TensorFromScalar
+from pytensor.tensor.basic import Alloc, Eye, Join, ScalarFromTensor, TensorFromScalar
 from pytensor.tensor.blockwise import Blockwise
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.math import Dot, Sum
@@ -214,6 +214,15 @@ def _expression(var, refs, budget, constants):
             "op": "alloc",
             "args": [_expression(arg, refs, budget, constants) for arg in inputs],
         }
+    if isinstance(op, Eye):
+        rows, columns, offset = inputs
+        if (
+            all(isinstance(var, TensorConstant) for var in inputs)
+            and rows.data.item() == columns.data.item()
+            and offset.data.item() == 0
+        ):
+            inputs = [rows]
+        return {"op": "eye", "args": [_expression(arg, refs, budget, constants) for arg in inputs]}
     if getattr(var.tag, "lower_triangular", False):
         if expansion := _packed_cholesky(op, inputs):
             size, packed = expansion

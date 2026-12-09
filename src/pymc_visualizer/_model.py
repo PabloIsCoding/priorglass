@@ -23,6 +23,7 @@ from pytensor.tensor.subtensor import Subtensor
 from pytensor.tensor.variable import TensorConstant
 
 from ._expressions import expression_text, inspect_expression, without_padding
+from ._gaussian_process import marginal_matern52
 from ._prior import model_chart
 from ._shapes import ModelShapes, stored_array, vector_entry
 
@@ -374,7 +375,9 @@ def _censored_distribution(params, shape, refs, names, constants):
     }
 
 
-def _distribution(var, refs, names, root, shape, dims, coords, constants, describe_axis):
+def _distribution(
+    var, refs, names, root, shape, dims, coords, constants, describe_axis, *, observed
+):
     node = var.owner
     if node is None:
         return None, None
@@ -421,6 +424,25 @@ def _distribution(var, refs, names, root, shape, dims, coords, constants, descri
             return distribution, chart
     params = _equation_parameters(op, raw_params, refs, shape)
     params = _mvnormal_parameters(op, params, refs)
+    if observed and type(op) is random_ops.MvNormalRV:
+        if covariance := marginal_matern52(*params, refs):
+            return {
+                "family": family,
+                "parameters": [
+                    {"name": "mu", "tree": {"op": "literal", "text": "0"}, "expression": "0"},
+                    {
+                        "name": "cov",
+                        "tree": covariance,
+                        "expression": expression_text(covariance, names),
+                    },
+                ],
+                "explanation": (
+                    "This likelihood integrates out the training function. The Matérn 5/2 "
+                    "term is its covariance across training inputs, scaled by the squared "
+                    "amplitude. The length scale controls how quickly covariance falls with "
+                    "distance. Squared observation noise and numerical jitter add to the diagonal."
+                ),
+            }, chart
     parameters = _describe_parameters(op, params, refs, names, constants)
     return {"family": family, "parameters": parameters}, chart
 
@@ -589,6 +611,7 @@ def describe_model(model, max_values, constants, describe_axis):
                     model.coords,
                     constants,
                     describe_axis,
+                    observed=role == "Observed",
                 )
             if distribution and isinstance(transform, Ordered):
                 order = "increasing" if transform.ascending else "decreasing"

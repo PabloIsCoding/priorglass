@@ -19,6 +19,60 @@ def payload(report):
     return json.loads(match[1])
 
 
+@pytest.mark.parametrize("named_predictor", [False, True])
+def test_marginal_matern_covariance_before_sampling(tmp_path, named_predictor):
+    observed = [1.0, -0.5, 2.0]
+    with pm.Model() as model:
+        x = np.array([[0.0], [1.0], [3.0]])
+        if named_predictor:
+            x = pm.Data("predictor", x)
+        length = pm.Gamma("length", 2, 1)
+        amplitude = pm.HalfCauchy("amplitude", 5)
+        noise = pm.HalfCauchy("noise", 5)
+        gp = pm.gp.Marginal(cov_func=amplitude**2 * pm.gp.cov.Matern52(1, length))
+        gp.marginal_likelihood("y", X=x, y=observed, sigma=noise, jitter=0.002)
+        other = pm.gp.Marginal(cov_func=amplitude**2 * pm.gp.cov.ExpQuad(1, length))
+        other.marginal_likelihood("other", X=x, y=observed, sigma=noise)
+    report = payload(export_html(model, tmp_path / "gp.html").read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    y = nodes["y"]
+    distribution = y["distribution"]
+    assert distribution["family"] == "MvNormal"
+    assert "integrates out the training function" in distribution["explanation"]
+    predictor = "predictor" if named_predictor else "array([[0.0], [1.0], [3.0]])"
+    expressions = [parameter["expression"] for parameter in distribution["parameters"]]
+    assert expressions == [
+        "0",
+        f"amplitude ** 2 * Matern52({predictor}, length) + "
+        f"(noise ** 2 + 0.002) * eye(rows({predictor}))",
+    ]
+    assert "explanation" not in nodes["other"]["distribution"]
+    assert y["summary"]["stats"]["count"] == len(observed)
+    node_names = {node["id"]: node["name"] for node in nodes.values()}
+    parents = {node_names[edge["source"]] for edge in report["edges"] if edge["target"] == y["id"]}
+    assert parents == {"length", "amplitude", "noise"} | (
+        {"predictor"} if named_predictor else set()
+    )
+
+
+def test_marginal_matern_preserves_active_predictor_columns(tmp_path):
+    with pm.Model() as model:
+        # All rows coincide on the active feature, despite large changes in the other one.
+        x = pm.Data("X", [[0.0, 1.0], [0.0, 100.0], [0.0, -7.0]])
+        length = pm.Gamma("length", 2, 1)
+        amplitude = pm.HalfCauchy("amplitude", 5)
+        noise = pm.HalfCauchy("noise", 5)
+        kernel = pm.gp.cov.Matern52(2, length, active_dims=[0])
+        gp = pm.gp.Marginal(cov_func=amplitude**2 * kernel)
+        gp.marginal_likelihood("y", X=x, y=np.array([0.5, 0.4, 0.9]), sigma=noise)
+    report = payload(export_html(model, tmp_path / "active_feature.html").read_text())
+    outcome = next(node for node in report["nodes"] if node["name"] == "y")
+    cov = next(p for p in outcome["distribution"]["parameters"] if p["name"] == "cov")
+    assert cov["expression"] == (
+        "amplitude ** 2 * Matern52(X[:, :1], length) + (noise ** 2 + 1e-06) * eye(rows(X))"
+    )
+
+
 def test_lkj_half_cauchy_scale_exports_before_sampling(tmp_path):
     # Exercise via the public API on both the minimum and locked PyMC versions.
     with pm.Model() as model:

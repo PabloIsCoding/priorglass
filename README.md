@@ -116,6 +116,8 @@ In the two forest reports, open `counts` to compare observed species totals. In 
 
 In **Measurement error in marriage and divorce rates**, open `mar_obs` and `div_obs` and choose **Central** to see the measurements, their standard errors, and the latent estimates. Open `mar_est` for the explanation of its Flat prior. In **Café waiting times**, follow `chol_cov` through `chol` into `ab_cafe`. Open the mean relationship on `wait` and switch between **Harbor** and **Market** to compare each café’s morning and afternoon means.
 
+In **Spatial tool counts**, open `g` to see how squared distances set the covariance of the latent society effects. Open the relationship on `log_rate` and choose **Reef** to see the log rate across log population for the supplied draws. Open `total_tools` to see how the log rate becomes the Poisson mean. In **Marginal Gaussian process regression**, open `y` to see the training function integrated into the Matérn 5/2 covariance, with observation noise on the diagonal.
+
 ## Development
 
 Use Bash and [uv](https://docs.astral.sh/uv/getting-started/installation/) 0.13.13 to match CI. The checkout selects Python 3.12 via `.python-version`. Source the environment from the repository root in each new shell, including before running examples.

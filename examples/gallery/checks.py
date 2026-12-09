@@ -442,6 +442,66 @@ def check_report(key, payload, observations, idata, limit):
                 "Open the mean relationship on wait. The retained draw gives Harbor means of "
                 "4.5 in the morning (0) and 3.25 in the afternoon (1). Market's are 8.5 and 10.75."
             )
+    elif key == "spatial-tool-counts":
+        edge_set(
+            {(name, "g") for name in ("Dmatsq", "etasq", "rhosq")}
+            | {(name, "log_rate") for name in ("g", "a", "bp", "logpop", "society_idx")}
+            | {("log_rate", "total_tools")}
+        )
+        observed_summary(nodes["total_tools"], observations)
+        assert nodes["total_tools"]["distribution"]["family"] == "Poisson"
+        assert (
+            nodes["total_tools"]["distribution"]["parameters"][0]["expression"] == "exp(log_rate)"
+        )
+        g = nodes["g"]
+        assert g["distribution"]["family"] == "MvNormal"
+        assert g["dims"] == ["society"] and g["shape"] == [3]
+        assert g["distribution"]["parameters"][1]["expression"] == (
+            "etasq * (exp(neg(rhosq) * Dmatsq) + 0.01 * eye(3))"
+        )
+        assert nodes["log_rate"]["formula"] == "(a + g[society_idx]) + bp * logpop"
+        verified(
+            "Open g to see the distance-based covariance. Follow g and society_idx into "
+            "log_rate, then open total_tools for the Poisson likelihood and three recorded counts."
+        )
+        _, plot = relationship("log_rate")
+        _, poisson = relationship("total_tools")
+        groups = plot["groups"]
+        assert groups == {"label": "society_idx", "values": ["Harbor", "Reef", "Atoll"]}
+        assert plot["axes"][0]["label"] == "logpop"
+        if idata is None:
+            assert not plot["sources"] and not poisson["sources"]
+        else:
+            saved = idata.posterior
+            draw_histogram(draws("g", "posterior"), saved["g"], limit, "society")
+            grid = np.asarray(plot["axes"][0]["values"])
+            a, bp = saved["a"].values.reshape(-1, 1, 1), saved["bp"].values.reshape(-1, 1, 1)
+            effects = saved["g"].sel(society=groups["values"]).values[0]
+            expected = a + effects[..., None] + bp * grid
+            np.testing.assert_allclose(plot["sources"]["posterior"]["values"], expected)
+            np.testing.assert_allclose(poisson["sources"]["posterior"]["values"], np.exp(expected))
+            verified(
+                "Open the relationship on log_rate and choose Reef. At logpop 1.5 the two "
+                "joint draws give log rates 1.875 and 2.575. Try Harbor and Atoll to compare "
+                "their indexed effects. The Poisson mean on total_tools uses exp(log_rate)."
+            )
+    elif key == "marginal-gp-regression":
+        edge_set({(name, "y") for name in ("X", "ell", "eta", "sigma")})
+        assert set(nodes) == {"X", "ell", "eta", "sigma", "y"}
+        observed_summary(nodes["y"], observations)
+        distribution = nodes["y"]["distribution"]
+        assert distribution["family"] == "MvNormal"
+        assert "integrates out the training function" in distribution["explanation"]
+        assert [param["expression"] for param in distribution["parameters"]] == [
+            "0",
+            "eta ** 2 * Matern52(X, ell) + (sigma ** 2 + 1e-06) * eye(rows(X))",
+        ]
+        assert idata is None
+        verified(
+            "Open y. Follow ell and eta into the Matérn 5/2 covariance and sigma into its "
+            "diagonal noise term. The training function is integrated into the likelihood "
+            "covariance. Compare this with the selectable g in Spatial tool counts."
+        )
     else:
         edge_set(
             {

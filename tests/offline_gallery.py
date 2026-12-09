@@ -553,6 +553,60 @@ def inspect_cafe_waiting_times(page):
     expect(cafe.locator("option:checked")).to_have_text("Market")
 
 
+def inspect_spatial_tool_counts(page):
+    g = select_variable(page, "g")
+    expect(g.get_by_text("Dmatsq, etasq, rhosq", exact=True)).to_be_visible()
+    expect(g.locator("math")).to_contain_text("exp(neg(rhosq)·Dmatsq)")
+    society = g.get_by_role("combobox", name="society", exact=True)
+    society.select_option(label="Reef")
+    histogram = g.locator("section", has_text="Posterior draws").locator(".js-plotly-plot")
+    expect(histogram).to_be_visible()
+    assert histogram.evaluate("el => Array.from(el.data[0].x)") == [0.25, 0.9]
+
+    rate = select_variable(page, "log_rate")
+    expect(rate.locator("math")).to_contain_text("g[society_idx]")
+    rate.get_by_text("Open relationship plot", exact=True).click()
+    plot = rate.locator(".relationship-plot")
+    expect(plot.locator(".scatterlayer")).to_be_visible()
+    society = rate.get_by_role("combobox", name="society_idx")
+    for label, logpop, expected in [
+        ("Reef", 1.5, [1.875, 2.575]),
+        ("Harbor", 2.25, [1.1375, 2.3625]),
+        ("Atoll", 3.0, [2.75, 2.25]),
+    ]:
+        society.select_option(label=label)
+        assert plot.evaluate("el => el.data.map(trace => trace.name)") == [
+            "Posterior functions",
+            "Posterior functions",
+        ]
+        values = plot.evaluate(
+            "(el, x) => el.data.map(trace => trace.y[Array.from(trace.x).indexOf(x)])", logpop
+        )
+        np.testing.assert_allclose(values, expected)
+    counts = select_variable(page, "total_tools")
+    expect(counts.locator("math")).to_contain_text("Poisson(μ=exp(log_rate))")
+    expect(counts.locator(".summary-stats dd").first).to_have_text("3")
+
+
+def inspect_marginal_gp(page):
+    expect(page.locator("#static-view")).to_be_visible()
+    outcome = select_variable(page, "y")
+    expect(outcome.get_by_text("X, ell, eta, sigma", exact=True)).to_be_visible()
+    distribution = outcome.locator("section", has_text="Model distribution")
+    expect(distribution).to_contain_text("integrates out the training function")
+    expect(distribution.locator("math")).to_contain_text("Matern52(X,ell)")
+    distribution.get_by_text("Plain text", exact=True).click()
+    expect(distribution.locator("code")).to_contain_text(
+        "eta ** 2 * Matern52(X, ell) + (sigma ** 2 + 1e-06) * eye(rows(X))"
+    )
+    expect(outcome.locator(".summary-stats dd").first).to_have_text("4")
+    page.keyboard.press("Escape")
+    page.get_by_role("button", name="Variables", exact=True).click()
+    expect(
+        page.get_by_role("navigation").get_by_role("button", name="g", exact=True)
+    ).to_have_count(0)
+
+
 def test_moved_gallery_offline(tmp_path):
     gallery = tmp_path / "moved"
     copytree(
@@ -577,6 +631,8 @@ def test_moved_gallery_offline(tmp_path):
         "Ordinal trolley responses": inspect_trolley,
         "Measurement error in marriage and divorce rates": inspect_measurement_error,
         "Café waiting times": inspect_cafe_waiting_times,
+        "Spatial tool counts": inspect_spatial_tool_counts,
+        "Marginal Gaussian process regression": inspect_marginal_gp,
     }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()

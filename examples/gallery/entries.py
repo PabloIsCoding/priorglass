@@ -145,4 +145,27 @@ ENTRIES = {
         "Computes the original standard deviations and correlation from the Cholesky rows.",
         models.cafe_draws,
     ),
+    "spatial-tool-counts": Entry(
+        "Spatial tool counts",
+        models.spatial_tool_counts,
+        "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
+        "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_13.ipynb",
+        "Statistical Rethinking with Python and PyMC3 · Chapter 13 · Centered model m_13_7",
+        "PyMC 5 adaptation with the original priors and squared-distance covariance. "
+        "Uses three synthetic island societies, names the distance matrix and predictor inputs, "
+        "and saves the original Poisson log rate as log_rate. The counts and supplied draws "
+        "serve as separate numerical fixtures.",
+        models.spatial_draws,
+    ),
+    "marginal-gp-regression": Entry(
+        "Marginal Gaussian process regression",
+        models.marginal_gp_regression,
+        "https://www.pymc.io/projects/examples/en/latest/gaussian_processes/GP-Marginal.html"
+        "#example-regression-with-white-gaussian-noise",
+        "PyMC Examples · Marginal Likelihood Implementation · Regression with white, Gaussian "
+        "noise · July 2023 PyMC 5 revision",
+        "PyMC 5 adaptation with the tutorial's Matérn 5/2 kernel, white observation noise and "
+        "priors. Names the training inputs X and uses four synthetic observations. "
+        "Shows the training likelihood before the tutorial adds its predictive conditional.",
+    ),
 }
