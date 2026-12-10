@@ -38,7 +38,7 @@ FOREST_URL = (
 )
 FOREST_CITATION = "PyMC Examples · Dirichlet mixtures of multinomials · October 5, 2023 revision"
 FOREST_DATA = (
-    "PyMC 5 adaptation with the tutorial priors and synthetic counts for two forests and three "
+    "PyMC 6 adaptation with the tutorial priors and synthetic counts for two forests and three "
     "species. The species dimension is named species."
 )
 
@@ -116,7 +116,7 @@ ENTRIES = {
         "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
         "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_11.ipynb",
         "Statistical Rethinking with Python and PyMC3 · Chapter 11 · Model m11_4 (Code 11.22)",
-        "PyMC 5 adaptation with the original priors and inline sigmoid and exponential. "
+        "PyMC 6 adaptation with the original priors and inline sigmoid and exponential. "
         "Eight synthetic counts include three recorded zeros.",
         walkthrough=(
             "Open y_obs to see the structural zero and how a Poisson draw can also produce zero. "
@@ -129,7 +129,7 @@ ENTRIES = {
         "https://www.pymc.io/projects/examples/en/latest/survival_analysis/"
         "censored_data.html#model-2-unimputed-censored-model-of-censored-data",
         "PyMC Examples · Censored Data Models · Model 2 · April 25, 2026 revision",
-        "PyMC 5 adaptation with four synthetic recorded values (−1, −1, 0.3, 1) "
+        "PyMC 6 adaptation with four synthetic recorded values (−1, −1, 0.3, 1) "
         "and censoring bounds −1 and 1. The prior scales follow the tutorial's bound spacing.",
         walkthrough=(
             "Open obs to see the base Normal, recording bounds, and the number of readings at each "
@@ -165,7 +165,7 @@ ENTRIES = {
         "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
         "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_11.ipynb",
         "Statistical Rethinking with Python and PyMC3 · Chapter 11 · Model m11_2 (Code 11.13)",
-        "PyMC 5 adaptation with three synthetic survey responses. Uses fixed increasing initial "
+        "PyMC 6 adaptation with three synthetic survey responses. Uses fixed increasing initial "
         "cutpoints and names the predictor phi, the cumulative probabilities p_cum, and the "
         "category probabilities p. Response labels 1–7 map to Categorical indices 0–6.",
         models.trolley_draws,
@@ -182,7 +182,7 @@ ENTRIES = {
         "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
         "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_14.ipynb",
         "Statistical Rethinking with Python and PyMC3 · Chapter 14 · Model m_14_2 (Code 14.5)",
-        "PyMC 5 adaptation with the original priors and both measurement likelihoods. "
+        "PyMC 6 adaptation with the original priors and both measurement likelihoods. "
         "Uses synthetic values for three regions and names age, both standard error vectors, "
         "and the region dimension. As in the original, both latent vectors start at the "
         "recorded values for fitting.",
@@ -199,7 +199,7 @@ ENTRIES = {
         "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
         "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_13.ipynb",
         "Statistical Rethinking with Python and PyMC3 · Chapter 13 · Model m_13_1 (Code 13.12)",
-        "PyMC 5 adaptation with eight synthetic visits across two cafés. Names the café, "
+        "PyMC 6 adaptation with eight synthetic visits across two cafés. Names the café, "
         "coefficient, and visit axes and saves the expanded Cholesky factor as chol. "
         "Computes the original standard deviations and correlation from the Cholesky rows.",
         models.cafe_draws,
@@ -215,7 +215,7 @@ ENTRIES = {
         "https://github.com/aloctavodia/Statistical-Rethinking-with-Python-and-PyMC3/"
         "blob/079b0d7a7c0c943d1f53c1559b519589daaa4dc5/Chp_13.ipynb",
         "Statistical Rethinking with Python and PyMC3 · Chapter 13 · Centered model m_13_7",
-        "PyMC 5 adaptation with the original priors and squared-distance covariance. "
+        "PyMC 6 adaptation with the original priors and squared-distance covariance. "
         "Uses three synthetic island societies, names the distance matrix and predictor inputs, "
         "and saves the original Poisson log rate as log_rate. The counts and supplied draws "
         "serve as separate numerical fixtures.",
@@ -232,7 +232,7 @@ ENTRIES = {
         "#example-regression-with-white-gaussian-noise",
         "PyMC Examples · Marginal Likelihood Implementation · Regression with white, Gaussian "
         "noise · July 2023 PyMC 5 revision",
-        "PyMC 5 adaptation with the tutorial's Matérn 5/2 kernel, white observation noise and "
+        "PyMC 6 adaptation with the tutorial's Matérn 5/2 kernel, white observation noise and "
         "priors. Names the training inputs X and uses four synthetic observations. "
         "Shows the training likelihood before the tutorial adds its predictive conditional.",
         walkthrough=(
@@ -248,7 +248,7 @@ ENTRIES = {
         "blackbox_external_likelihood_numpy.html#model-definition",
         "PyMC Examples · Using a black box likelihood function · No-gradient model definition · "
         "March 2024 revision",
-        "PyMC 5 adaptation with the tutorial's Uniform priors, no-gradient NumPy log likelihood, "
+        "PyMC 6 adaptation with the tutorial's Uniform priors, no-gradient NumPy log likelihood, "
         "and ten simulated measurements (seed 716743).",
         walkthrough=(
             "Open likelihood to see its observations and inputs. The custom calculation is "
@@ -262,7 +262,7 @@ ENTRIES = {
         "ODE_Lotka_Volterra_multiple_ways.html#pymc-ode-module",
         "PyMC Examples · ODE Lotka-Volterra With Bayesian Inference in Multiple Ways · "
         "PyMC ODE Module · March 2023 revision",
-        "PyMC 5 adaptation using DifferentialEquation with four rates and two initial states. "
+        "PyMC 6 adaptation using DifferentialEquation with four rates and two initial states. "
         "Uses synthetic measurements at four times and centers the priors on synthetic inputs. "
         "Names the time and species dimensions and saves the solution as trajectory.",
         models.lotka_volterra_draws,

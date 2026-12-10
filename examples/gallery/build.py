@@ -74,7 +74,7 @@ def sample(model, entry):
             pm.sample_posterior_predictive(
                 posterior, random_seed=SEED, extend_inferencedata=True, progressbar=False
             )
-        posterior.extend(prior)
+        posterior["prior"] = prior["prior"]
         return posterior
 
 

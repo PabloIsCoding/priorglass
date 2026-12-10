@@ -19,8 +19,8 @@ def write_report(path):
         level = pm.Normal("level", dims=dims)
         pm.Normal("reading", mu=level, sigma=0.5, observed=readings, dims=dims)
     draws = from_dict(
-        posterior={"level": [[readings - 0.15, readings + 0.2]]},
-        coords=model.coords,
+        {"posterior": {"level": np.array([[readings - 0.15, readings + 0.2]])}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"level": list(dims)},
     )
     return export_html(

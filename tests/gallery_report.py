@@ -121,7 +121,7 @@ def check_report(key, payload, observations, idata, limit):
         assert [row["index"] for row in forest["rows"]] == list(range(posterior.sizes["county"]))
         for row in forest["rows"]:
             samples = posterior["alpha"].isel(county=row["index"]).values.ravel()
-            np.testing.assert_allclose([row["lower"], row["upper"]], hdi(samples, hdi_prob=0.94))
+            np.testing.assert_allclose([row["lower"], row["upper"]], hdi(samples, prob=0.94))
             np.testing.assert_allclose(row["median"], np.median(samples))
         observed_summary(nodes["y_like"], observations)
         target, plot = relationship("y_like")

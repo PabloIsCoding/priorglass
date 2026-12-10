@@ -25,7 +25,9 @@ def _compile_probability(expression, inputs=()):
 def _quantiles(rv, probabilities, discrete):
     """Use the inverse CDF when available, otherwise invert the CDF by bisection."""
     q = probabilities.reshape((-1,) + (1,) * rv.ndim)
-    if not discrete:
+    # CDF inversion avoids loss of precision for tail-truncated Normal distributions.
+    truncated_normal = isinstance(rv.owner.op, TruncatedNormalRV)
+    if not discrete and not truncated_normal:
         try:
             return _compile_probability(pm.icdf(rv, q))()
         except NotImplementedError:
@@ -34,7 +36,7 @@ def _quantiles(rv, probabilities, discrete):
     point = pt.tensor(dtype="float64", shape=(None,) * q.ndim)
     value = pt.floor(point).astype(rv.dtype) if discrete else point
     expression = pm.logcdf(rv, value)
-    if isinstance(rv.owner.op, TruncatedNormalRV):
+    if truncated_normal:
         _, _, lower, _ = rv.owner.op.dist_params(rv.owner)
         # PyMC's log-CDF can return NaN at the lower bound. Its limit there is -inf.
         expression = pt.switch(value <= lower, -np.inf, expression)
@@ -75,7 +77,7 @@ def _marginal_variable(var, params):
     if isinstance(op, RandomVariable):
         # Remove the model's replicated batch size. Parameter broadcasting still
         # defines every distinct marginal, including coordinate-specific ones.
-        return op.make_node(None, None, *params).outputs[-1]
+        return op.make_node(pt.random.rng(), None, *params).outputs[-1]
     return var
 
 

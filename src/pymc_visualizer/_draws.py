@@ -1,4 +1,4 @@
-"""Extract bounded numeric draws and their coordinates from InferenceData."""
+"""Extract bounded numeric draws and their coordinates from inference groups."""
 
 import operator
 from collections import defaultdict
@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 import numpy as np
-from arviz import InferenceData, hdi
+from arviz import hdi
 from xarray import DataArray
 
 from ._coordinates import (
@@ -246,18 +246,16 @@ def _draw_payload(draws, axes, limit, describe_axis, time_axes, node):
     return payload
 
 
-def describe_draws(nodes, idata, max_draws, alignment, describe_axis, time_axes):
+def describe_draws(nodes, inference_groups, max_draws, alignment, describe_axis, time_axes):
     limit = operator.index(max_draws)
     if limit < 0:
         raise ValueError("max_draws must be nonnegative")
-    if idata is None or limit == 0:
+    if limit == 0:
         return {}
-    if not isinstance(idata, InferenceData):
-        raise TypeError("idata must be an ArviZ InferenceData object")
 
     results = {}
     for group in ("posterior", "prior"):
-        dataset = getattr(idata, group, None)
+        dataset = inference_groups.get(group)
         if dataset is None:
             continue
         for node in nodes:
@@ -277,9 +275,9 @@ def describe_draws(nodes, idata, max_draws, alignment, describe_axis, time_axes)
     return results
 
 
-def describe_forests(nodes, draws, idata, group_summaries):
+def describe_forests(nodes, draws, inference_groups, group_summaries):
     """Add coordinate summaries from the full supplied posterior."""
-    dataset = getattr(idata, "posterior", None)
+    dataset = inference_groups.get("posterior")
     if not draws or dataset is None:
         return
     observed_dims = {dim for node in nodes if node["role"] == "Observed" for dim in node["dims"]}
@@ -318,7 +316,7 @@ def describe_forests(nodes, draws, idata, group_summaries):
             if values.size < 2:
                 continue
             with np.errstate(over="ignore"):
-                low, high = hdi(values, hdi_prob=_FOREST_PROBABILITY)
+                low, high = hdi(values, prob=_FOREST_PROBABILITY)
                 median = np.median(values)
             if np.isfinite(median):
                 rows.append(

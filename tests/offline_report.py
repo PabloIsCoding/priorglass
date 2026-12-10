@@ -50,12 +50,11 @@ def test_offline_measurement_pairs_positional_errors_with_each_draw_source(tmp_p
         errors = pm.Data("errors", [0.25, 0.75])
         pm.Normal("reading", latent, errors, observed=[6, 9], dims="region")
     draws = az.from_dict(
-        prior={"latent": [[[1, 2]]]},
-        posterior={"latent": [[[7, 8]]]},
-        coords=model.coords,
+        {"prior": {"latent": np.array([[[1, 2]]])}, "posterior": {"latent": np.array([[[7, 8]]])}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"latent": ["region"]},
     )
-    draws.prior = draws.prior.isel(region=[1, 0])
+    draws["prior"] = draws.prior.dataset.isel(region=[1, 0])
     report = export_html(
         model, tmp_path / "reading.html", idata=draws, include_observed_points=True
     )
@@ -84,12 +83,14 @@ def test_offline_categorical_prior_fallback_in_a_fitted_graph(tmp_path):
         pm.Categorical("outcomes", p=p, observed=[0, 1])
         pm.Normal("offset")
     idata = az.from_dict(
-        prior={"p": [[[[0.25, 0.75], [0.6, 0.4]]]]},
-        posterior={"p": np.full((1, 1, 2, 2), np.nan), "offset": [[0.8]]},
+        {
+            "prior": {"p": np.array([[[[0.25, 0.75], [0.6, 0.4]]]])},
+            "posterior": {"p": np.full((1, 1, 2, 2), np.nan), "offset": np.array([[0.8]])},
+        },
         coords=coords,
         dims={"p": ["site", "species"]},
     )
-    idata.prior = idata.prior.isel(site=[1, 0], species=[1, 0]).transpose(
+    idata["prior"] = idata.prior.dataset.isel(site=[1, 0], species=[1, 0]).transpose(
         "chain", "draw", "species", "site"
     )
     report = export_html(model, tmp_path / "categories.html", idata=idata)
@@ -151,25 +152,29 @@ def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path)
         pm.Normal("y", a + b * x, observed=[-1.0, 0.0, 1.0])
         pm.Deterministic("root", pm.math.sqrt((a - 100) * (x + 2)))
     idata = az.from_dict(
-        prior={
-            "a": [[0.0, 1.0]],
-            "b": [[1.0, 1.0]],
-            "coef": [[[10.0, 20.0], [11.0, 21.0]]],
-            "path": [[[1.0, 2.0, 3.0]]],
+        {
+            "prior": {
+                "a": np.array([[0.0, 1.0]]),
+                "b": np.array([[1.0, 1.0]]),
+                "coef": np.array([[[10.0, 20.0], [11.0, 21.0]]]),
+                "path": np.array([[[1.0, 2.0, 3.0]]]),
+            },
+            "posterior": {
+                "a": np.array([[10.0, 20.0]]),
+                "b": np.array([[2.0, 2.0]]),
+                "coef": np.array([[[np.nan, 4.0], [np.nan, 6.0]]]),
+                "path": np.array([[[11.0, 12.0, 13.0]]]),
+            },
+            "posterior_predictive": {
+                "y": np.array([[[100.0, 200.0, 300.0], [110.0, 210.0, 310.0]]])
+            },
+            "prior_predictive": {"y": np.array([[[-0.75, 0.0, 0.75]]])},
+            "constant_data": {"x": np.array([-1.0, 0.0, 1.0])},
         },
-        posterior={
-            "a": [[10.0, 20.0]],
-            "b": [[2.0, 2.0]],
-            "coef": [[[np.nan, 4.0], [np.nan, 6.0]]],
-            "path": [[[11.0, 12.0, 13.0]]],
-        },
-        posterior_predictive={"y": [[[100.0, 200.0, 300.0], [110.0, 210.0, 310.0]]]},
-        prior_predictive={"y": [[[-0.75, 0.0, 0.75]]]},
-        constant_data={"x": [-1.0, 0.0, 1.0]},
         coords={"feature": ["length", "width"], "date": dates},
         dims={"coef": ["feature"], "path": ["date"]},
     )
-    idata.prior = idata.prior.isel(feature=[1, 0])
+    idata["prior"] = idata.prior.dataset.isel(feature=[1, 0])
     report = export_html(model, tmp_path / "fit.html", idata=idata, include_predictive=True)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -317,7 +322,12 @@ def test_offline_leaving_an_expanded_posterior_only_relationship(tmp_path):
         offset = pm.Normal("baseline_outcome_offset")
         pm.Deterministic("line", x * slope + offset + x**2 * slope)
     draws = az.from_dict(
-        posterior={"baseline_predictor_slope": [[1.0, 2.0]], "baseline_outcome_offset": [[0, 1]]}
+        {
+            "posterior": {
+                "baseline_predictor_slope": np.array([[1.0, 2.0]]),
+                "baseline_outcome_offset": np.array([[0, 1]]),
+            }
+        }
     )
     report = export_html(model, tmp_path / "line.html", idata=draws)
     with sync_playwright() as playwright:
@@ -369,7 +379,9 @@ def test_offline_fitting_repaints_visible_cards(tmp_path):
     with pm.Model() as model:
         pm.Normal("a")
         pm.Normal("b")
-    draws = az.from_dict(posterior={"a": [[10.0, 20.0]], "b": [[30.0, 40.0]]})
+    draws = az.from_dict(
+        {"posterior": {"a": np.array([[10.0, 20.0]]), "b": np.array([[30.0, 40.0]])}}
+    )
     report = export_html(model, tmp_path / "cards.html", idata=draws)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -428,17 +440,19 @@ def test_offline_fitting_matches_axis_positions_and_explains_empty_groups(tmp_pa
         a = pm.Normal("a", dims="group")
         pm.Deterministic("root", pm.math.sqrt(a[group] * x))
     idata = az.from_dict(
-        posterior={
-            "coef": [[[10.0, 110.0], [11.0, 111.0]]],
-            "repeated": [[[10.0, 110.0], [11.0, 111.0]]],
-            "a": [[[1.0, -1.0], [2.0, -2.0]]],
+        {
+            "posterior": {
+                "coef": np.array([[[10.0, 110.0], [11.0, 111.0]]]),
+                "repeated": np.array([[[10.0, 110.0], [11.0, 111.0]]]),
+                "a": np.array([[[1.0, -1.0], [2.0, -2.0]]]),
+            },
+            "prior": {"repeated": np.array([[[-10.0, -110.0], [-11.0, -111.0]]])},
         },
-        prior={"repeated": [[[-10.0, -110.0], [-11.0, -111.0]]]},
         dims={"repeated": ["site"], "a": ["group"]},
         coords={"site": ["same", "same"], "group": ["A", "B"]},
     )
     # Reordering the posterior exchanges two model elements with identical labels.
-    idata.posterior = idata.posterior.isel(site=[1, 0])
+    idata["posterior"] = idata.posterior.dataset.isel(site=[1, 0])
     report = export_html(model, tmp_path / "coordinate-fit.html", idata=idata)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -503,7 +517,9 @@ def test_offline_transposed_draw_axes_keep_the_same_matrix_cell(tmp_path, operat
     )
     posterior = (prior + 100).transpose("chain", "draw", "destination", "origin")
     report = export_html(
-        model, tmp_path / "matrix.html", idata=az.InferenceData(prior=prior, posterior=posterior)
+        model,
+        tmp_path / "matrix.html",
+        idata=xr.DataTree.from_dict({"prior": prior, "posterior": posterior}),
     )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -545,7 +561,9 @@ def test_offline_switch_preserves_shared_axis_when_other_axis_is_renamed(tmp_pat
     )
     posterior = (prior + 100).rename({"destination": "m_dim_1"})
     report = export_html(
-        model, tmp_path / "matrix.html", idata=az.InferenceData(prior=prior, posterior=posterior)
+        model,
+        tmp_path / "matrix.html",
+        idata=xr.DataTree.from_dict({"prior": prior, "posterior": posterior}),
     )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -579,7 +597,7 @@ def test_offline_comparison_matches_only_identifiable_saved_rows(tmp_path):
     report = export_html(
         model,
         tmp_path / "saved-labels.html",
-        idata=az.InferenceData(prior=prior, posterior=posterior),
+        idata=xr.DataTree.from_dict({"prior": prior, "posterior": posterior}),
     )
     with sync_playwright() as playwright:
         page = playwright.chromium.launch().new_page(offline=True)
@@ -606,7 +624,7 @@ def test_offline_model_prior_matches_arviz_matrix_cell_after_transpose(tmp_path)
     with pm.Model() as model:
         pm.Normal("matrix", mu=means, sigma=0.25)
     samples = np.stack([means, means + 10])[None, ...]
-    idata = az.from_dict(prior={"matrix": samples}, posterior={"matrix": samples + 100})
+    idata = az.from_dict({"prior": {"matrix": samples}, "posterior": {"matrix": samples + 100}})
     for dataset in (idata.prior, idata.posterior):
         dataset["matrix"] = dataset.matrix.transpose(
             "chain", "draw", "matrix_dim_1", "matrix_dim_0"
@@ -647,9 +665,12 @@ def test_offline_one_based_draws_follow_the_selected_model_element(
         pm.Normal("weight", mu=[0.0, 50.0], sigma=1.0, dims=model_dim)
     samples = np.array([[[110.0, 160.0], [111.0, 161.0]]])
     idata = az.from_dict(
-        posterior={"weight": samples}, dims={"weight": [model_dim]}, coords=coords, index_origin=1
+        {"posterior": {"weight": samples}},
+        dims={"weight": [model_dim]},
+        coords=coords,
+        index_origin=1,
     )
-    idata.posterior = idata.posterior.isel({axis: [1, 0]})
+    idata["posterior"] = idata.posterior.dataset.isel({axis: [1, 0]})
     report = export_html(model, tmp_path / "one-based.html", idata=idata)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -682,8 +703,10 @@ def test_offline_transposed_rectangular_posterior_without_prior(tmp_path):
         matrix = pm.Flat("matrix", shape=(2, 3))
         pm.Deterministic("line", matrix[1][0] * x)
     samples = np.arange(12.0).reshape(1, 2, 2, 3)
-    idata = az.from_dict(posterior={"matrix": samples}, dims={"matrix": ["origin", "destination"]})
-    idata.posterior = idata.posterior.transpose("chain", "draw", "destination", "origin")
+    idata = az.from_dict(
+        {"posterior": {"matrix": samples}}, dims={"matrix": ["origin", "destination"]}
+    )
+    idata["posterior"] = idata.posterior.dataset.transpose("chain", "draw", "destination", "origin")
     report = export_html(model, tmp_path / "posterior-only.html", idata=idata)
     expected = samples[0, :, 1, 0].tolist()
     with sync_playwright() as playwright:
@@ -711,11 +734,11 @@ def test_offline_fitting_matches_dated_coordinates_across_formats(tmp_path):
     with pm.Model(coords={"date": dates}) as model:
         pm.Normal("rate", [0.0, 100.0, 200.0], 1, dims="date")
     idata = az.from_dict(
-        posterior={"rate": [[[10.0, 110.0, 210.0], [11.0, 111.0, 211.0]]]},
+        {"posterior": {"rate": np.array([[[10.0, 110.0, 210.0], [11.0, 111.0, 211.0]]])}},
         dims={"rate": ["date"]},
         coords={"date": np.asarray(dates, dtype="datetime64[us]")},
     )
-    idata.posterior = idata.posterior.isel(date=[2, 0, 1])
+    idata["posterior"] = idata.posterior.dataset.isel(date=[2, 0, 1])
     report = export_html(model, tmp_path / "dated-fit.html", idata=idata)
 
     with sync_playwright() as playwright:
@@ -772,7 +795,9 @@ def test_offline_time_paths_keep_distinct_instants_in_order(tmp_path, instants, 
         {"rate": (("chain", "draw", "time"), [[[1.0, 2.0, 3.0]]])}, coords={"time": instants}
     )
     report = export_html(
-        model, tmp_path / "paths.html", idata=az.InferenceData(prior=prior, posterior=prior + 10)
+        model,
+        tmp_path / "paths.html",
+        idata=xr.DataTree.from_dict({"prior": prior, "posterior": prior + 10}),
     )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -825,7 +850,7 @@ def test_offline_coordinate_identity_in_fitting_views(tmp_path, model_coords, dr
         coords={"site": draw_coords},
     ).isel(site=[1, 0])
     report = export_html(
-        model, tmp_path / "coordinate.html", idata=az.InferenceData(posterior=posterior)
+        model, tmp_path / "coordinate.html", idata=xr.DataTree.from_dict({"posterior": posterior})
     )
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -865,8 +890,10 @@ def test_offline_predictive_only_matches_dated_rows(tmp_path, model_date_type):
         slope = pm.Normal("slope")
         pm.Normal("y", slope * x, 1, observed=[1.0, 2.0, 3.0], dims="day")
     idata = az.from_dict(
-        posterior_predictive={"y": [[[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]]]},
-        constant_data={"x": [-1.0, 0.0, 1.0]},
+        {
+            "posterior_predictive": {"y": np.array([[[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]]])},
+            "constant_data": {"x": np.array([-1.0, 0.0, 1.0])},
+        },
         coords={"day": np.asarray(days, dtype="datetime64[us]")},
         dims={"x": ["day"], "y": ["day"]},
     )
@@ -900,7 +927,7 @@ def test_offline_fitting_explains_unmatched_coordinate(tmp_path, model_labels, s
         model.add_coord("site", values=model_labels, length=2)
         pm.Normal("rate", [0.0, 100.0], 1, dims="site")
     idata = az.from_dict(
-        posterior={"rate": [[[10.0, 110.0], [11.0, 111.0]]]},
+        {"posterior": {"rate": np.array([[[10.0, 110.0], [11.0, 111.0]]])}},
         coords={"site": saved_labels},
         dims={"rate": ["site"]},
     )
@@ -933,7 +960,9 @@ def test_resetting_another_node_override_preserves_open_comparison(tmp_path):
     with pm.Model() as model:
         pm.Normal("intercept")
         pm.Normal("slope")
-    idata = az.from_dict(posterior={"intercept": [[2.0, 3.0]], "slope": [[4.0, 5.0]]})
+    idata = az.from_dict(
+        {"posterior": {"intercept": np.array([[2.0, 3.0]]), "slope": np.array([[4.0, 5.0]])}}
+    )
     report = export_html(model, tmp_path / "reset-override.html", idata=idata)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
@@ -1203,7 +1232,12 @@ def test_offline_review_views(tmp_path):
         pm.Poisson("survey", rate[years % 2 == 0], observed=[0, 1, 2])
 
     draws = az.from_dict(
-        posterior={"alpha": [[[1.0, 2.0], [1.5, 2.5]]], "coefficient": [[[0, 1], [1, 2]]]},
+        {
+            "posterior": {
+                "alpha": np.array([[[1.0, 2.0], [1.5, 2.5]]]),
+                "coefficient": np.array([[[0, 1], [1, 2]]]),
+            }
+        },
         coords={"county": ["north", "south"], "feature": ["length", "width"]},
         dims={"alpha": ["county"], "coefficient": ["feature"]},
     )
@@ -1275,8 +1309,13 @@ def test_offline_group_counts_only_share_selection_with_matching_relationships(t
         pm.Deterministic("site_wait", baseline[site] + afternoon)
         pm.Deterministic("other_wait", adjustments[site, 0] + afternoon)
     idata = az.from_dict(
-        posterior={"baseline": [[[4.0, 8.0]]], "adjustments": [[[[2.0, 3.0], [5.0, 6.0]]]]},
-        coords=model.coords,
+        {
+            "posterior": {
+                "baseline": np.array([[[4.0, 8.0]]]),
+                "adjustments": np.array([[[[2.0, 3.0], [5.0, 6.0]]]]),
+            }
+        },
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"baseline": ["site"]},
     )
     report = export_html(model, tmp_path / "groups.html", idata=idata)
@@ -1324,7 +1363,7 @@ def test_offline_large_forest_keeps_axis_and_group_in_sync(tmp_path):
         pm.Normal("y", mu=alpha[county] + floor, sigma=scale[county], observed=np.ones(170))
     samples = np.stack([np.arange(85), np.arange(85) + 1.0])[None, ...]
     idata = az.from_dict(
-        posterior={"alpha": samples, "scale": samples + 1.0},
+        {"posterior": {"alpha": samples, "scale": samples + 1.0}},
         coords={"county": counties[::-1]},
         dims={"alpha": ["county"], "scale": ["county"]},
     )
@@ -1380,7 +1419,7 @@ def test_offline_wheel_report(tmp_path, hierarchical_model, probability_name):
     isolated.mkdir()
     model = hierarchical_model(repeats=observations // 5)
     draws = az.from_dict(
-        posterior={"offset": [[[1.0, 3.0], [2.0, 4.0]]]},
+        {"posterior": {"offset": np.array([[[1.0, 3.0], [2.0, 4.0]]])}},
         coords={"group": list(model.coords["group"])},
         dims={"offset": ["group"]},
     )
@@ -1644,10 +1683,12 @@ def test_offline_relationship_plots(tmp_path):
         p = pm.Deterministic("probability", pm.math.sigmoid(intercept[group] + slope * x))
         pm.Bernoulli("observed", p=p, observed=[0, 0, 1])
     draws = az.from_dict(
-        posterior={"intercept": [[[0.0, 1.0]]], "slope": [[1.0]]},
-        prior={"intercept": [[[2.0, -1.0]]], "slope": [[-2.0]]},
-        posterior_predictive={"observed": [[[0, 0, 1]]]},
-        constant_data={"x": [-2.0, 0.0, 2.0], "group_index": [0, 1, 1]},
+        {
+            "posterior": {"intercept": np.array([[[0.0, 1.0]]]), "slope": np.array([[1.0]])},
+            "prior": {"intercept": np.array([[[2.0, -1.0]]]), "slope": np.array([[-2.0]])},
+            "posterior_predictive": {"observed": np.array([[[0, 0, 1]]])},
+            "constant_data": {"x": np.array([-2.0, 0.0, 2.0]), "group_index": np.array([0, 1, 1])},
+        },
         coords={"group": ["north", "south"]},
         dims={"intercept": ["group"]},
     )
@@ -1658,7 +1699,12 @@ def test_offline_relationship_plots(tmp_path):
         alpha = pm.Normal("alpha")
         pm.Deterministic("mu", alpha + x @ beta)
     draws = az.from_dict(
-        posterior={"beta": [[[1.0, 2.0], [3.0, 4.0]]], "alpha": [[1.0, 2.0]]},
+        {
+            "posterior": {
+                "beta": np.array([[[1.0, 2.0], [3.0, 4.0]]]),
+                "alpha": np.array([[1.0, 2.0]]),
+            }
+        },
         coords={"feature": ["length", "width"]},
         dims={"beta": ["feature"]},
     )
@@ -1767,8 +1813,13 @@ def test_offline_predictive_only_surface_preserves_outcome_axis(tmp_path):
         b = pm.Normal("b")
         pm.Normal("y", mu=length + b * width, observed=[0.0, 1.0, 2.0])
     draws = az.from_dict(
-        posterior_predictive={"y": [[[1.0, 2.0, 3.0], [3.0, 5.0, 4.0]]]},
-        constant_data={"length": [0.0, 1.0, 2.0], "width": [0.0, 0.3, 3.0]},
+        {
+            "posterior_predictive": {"y": np.array([[[1.0, 2.0, 3.0], [3.0, 5.0, 4.0]]])},
+            "constant_data": {
+                "length": np.array([0.0, 1.0, 2.0]),
+                "width": np.array([0.0, 0.3, 3.0]),
+            },
+        },
     )
     report = export_html(model, tmp_path / "predictive.html", idata=draws, include_predictive=True)
     with sync_playwright() as playwright:
@@ -1961,7 +2012,7 @@ def test_offline_time_series_selection_across_sources(tmp_path):
     )
     posterior = (prior + 100).isel(site=[1, 2, 0], time=[2, 0, 1], probe=[1, 0])
     posterior = posterior.transpose("probe", "draw", "time", "station", "chain", "site")
-    idata = az.InferenceData(prior=prior, posterior=posterior)
+    idata = xr.DataTree.from_dict({"prior": prior, "posterior": posterior})
     report = export_html(model, tmp_path / "series.html", idata=idata)
 
     with sync_playwright() as playwright:
@@ -2028,7 +2079,9 @@ def test_time_overview_plots_available_joint_draw(tmp_path):
     draws = np.full((1, 5, 2, 2), np.nan)
     draws[0, 1] = [[1, 10], [2, 20]]
     idata = az.from_dict(
-        posterior={"level": draws}, coords=model.coords, dims={"level": ["time", "site"]}
+        {"posterior": {"level": draws}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
+        dims={"level": ["time", "site"]},
     )
     report = export_html(model, tmp_path / "finite-draw.html", idata=idata)
     with sync_playwright() as playwright:
@@ -2053,7 +2106,9 @@ def test_time_overview_includes_series_with_one_jointly_finite_draw(tmp_path):
     draws = np.arange(20.0).reshape(1, 5, 2, 2)
     draws[0, [0, 2, 3, 4], :, 1] = np.nan
     idata = az.from_dict(
-        posterior={"level": draws}, coords=model.coords, dims={"level": ["time", "site"]}
+        {"posterior": {"level": draws}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
+        dims={"level": ["time", "site"]},
     )
     report = export_html(model, tmp_path / "sparse-site.html", idata=idata)
     with sync_playwright() as playwright:
@@ -2085,8 +2140,8 @@ def test_time_overview_shows_checked_series_with_disjoint_draws(tmp_path):
         draws[0, index, :, index] = [index * 10, index * 10 + 1]
     draws[0, 2, 1, 2] = np.nan
     idata = az.from_dict(
-        posterior={"small": draws[:, :4, :, :4], "large": draws},
-        coords=model.coords,
+        {"posterior": {"small": draws[:, :4, :, :4], "large": draws}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"small": ["time", "small_site"], "large": ["time", "site"]},
     )
     report = export_html(model, tmp_path / "disjoint-series.html", idata=idata)
@@ -2133,9 +2188,8 @@ def test_newly_available_series_open_together_when_switching_sources(tmp_path):
     posterior = prior.copy()
     posterior[..., 1] = np.nan
     idata = az.from_dict(
-        prior={"level": prior},
-        posterior={"level": posterior},
-        coords=model.coords,
+        {"prior": {"level": prior}, "posterior": {"level": posterior}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"level": ["time", "site"]},
     )
     report = export_html(model, tmp_path / "sources.html", idata=idata)

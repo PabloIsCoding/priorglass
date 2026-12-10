@@ -88,7 +88,7 @@ def test_ode_paths_with_species_labels_supplied_only_by_caller(
         rate = pm.Normal("rate")
         pm.Deterministic("trajectory", solver([1.0, 2.0], [rate]), dims=("time", "species"))
     draws = az.from_dict(
-        posterior={"trajectory": [[[[33, 11, 22], [8, 2, 4]]]]},
+        {"posterior": {"trajectory": np.array([[[[33, 11, 22], [8, 2, 4]]]])}},
         coords={"species": species_labels, "time": saved_times},
         dims={"trajectory": ["species", "time"]},
     )
@@ -205,7 +205,7 @@ def test_measurement_rows_align_latent_draws_and_respect_export_limits(tmp_path)
         pm.Normal("other_reading", latent, errors, observed=[1.0, 3.2, 5.3], dims="other")
         pm.Normal("fixed_error_reading", latent, [0.1, 0.4, 0.8], observed=[1, 3, 5], dims="site")
     idata = az.from_dict(
-        posterior={"latent": [[[4.8, 1.1, 2.7]]]},
+        {"posterior": {"latent": np.array([[[4.8, 1.1, 2.7]]])}},
         coords={"site": ["Third", "First", "Second"]},
         dims={"latent": ["site"]},
     )
@@ -234,7 +234,7 @@ def test_measurement_rows_align_latent_draws_and_respect_export_limits(tmp_path)
     assert nodes["reading"]["measurements"]["sources"] == {}
     assert nodes["reading"]["measurements"]["observed"] == [1, 3.2, 5.3]
 
-    idata.posterior = idata.posterior.assign_coords(site=["Third", "First", "First"])
+    idata["posterior"] = idata.posterior.dataset.assign_coords(site=["Third", "First", "First"])
     _, nodes = export(include_observed_points=True)
     assert nodes["reading"]["measurements"]["sources"] == {}
     assert "has_posterior" not in nodes["reading"]
@@ -247,7 +247,7 @@ def test_categorical_likelihood_only_uses_unambiguous_named_probabilities(tmp_pa
         pm.Categorical("outcomes", p=p, observed=[0, 1, 1])
         pm.Multinomial("counts", n=4, p=p, observed=[1, 3], dims="category")
     idata = az.from_dict(
-        posterior={"p": [[[0.7, 0.3]]]},
+        {"posterior": {"p": np.array([[[0.7, 0.3]]])}},
         coords={"category": saved_labels},
         dims={"p": ["category"]},
     )
@@ -286,9 +286,8 @@ def test_unusable_categorical_posterior_leaves_valid_prior_available(
         p = pm.Dirichlet("p", a=[1, 1], dims="category")
         pm.Categorical("outcomes", p=p, observed=[0, 1, 1])
     idata = az.from_dict(
-        prior={"p": [[[0.4, 0.6]]]},
-        posterior={"p": [posterior]},
-        coords=model.coords,
+        {"prior": {"p": np.array([[[0.4, 0.6]]])}, "posterior": {"p": np.array([posterior])}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"p": ["category"]},
     )
     report = payload(export_html(model, tmp_path / "categories.html", idata=idata).read_text())
@@ -308,11 +307,11 @@ def test_categorical_draws_use_probability_rows_only_with_compatible_observation
         p = pm.Dirichlet("p", a=[1, 1], dims=("site", "species"))
         pm.Categorical("outcomes", p=p, observed=[0, 1], dims=observation_dim)
     idata = az.from_dict(
-        posterior={"p": [[[[0.25, 0.75], [0.6, 0.4]]]]},
+        {"posterior": {"p": np.array([[[[0.25, 0.75], [0.6, 0.4]]]])}},
         coords=coords,
         dims={"p": ["site", "species"]},
     )
-    idata.posterior = idata.posterior.isel(site=[1, 0], species=[1, 0])
+    idata["posterior"] = idata.posterior.dataset.isel(site=[1, 0], species=[1, 0])
     report = payload(export_html(model, tmp_path / "sites.html", idata=idata).read_text())
     outcome = next(node for node in report["nodes"] if node["name"] == "outcomes")
     if observation_dim is not None:
@@ -533,8 +532,7 @@ def test_random_walk_rejects_draws_for_a_different_declared_length(tmp_path):
         pm.GaussianRandomWalk("walk", dims="time", init_dist=pm.Normal.dist(0, 1))
 
     idata = az.from_dict(
-        prior={"walk": np.zeros((1, 2, 28))},
-        posterior={"walk": np.zeros((1, 2, 7))},
+        {"prior": {"walk": np.zeros((1, 2, 28))}, "posterior": {"walk": np.zeros((1, 2, 7))}},
         dims={"walk": ["time"]},
     )
     report = export_html(model, tmp_path / "model.html", idata=idata)
@@ -566,8 +564,10 @@ def test_walk_and_deterministic_validate_all_named_axes(tmp_path, series_source,
 
     names = ("walk", "exp_walk")
     idata = az.from_dict(
-        prior={name: np.zeros((1, 2, 2, 28)) for name in names},
-        posterior={name: np.zeros((1, 2, *wrong_shape)) for name in names},
+        {
+            "prior": {name: np.zeros((1, 2, 2, 28)) for name in names},
+            "posterior": {name: np.zeros((1, 2, *wrong_shape)) for name in names},
+        },
         dims={name: ["series", "time"] for name in names},
     )
     report = export_html(model, tmp_path / "model.html", idata=idata)
@@ -594,8 +594,10 @@ def test_random_walk_validates_draws_against_computed_steps(
         pm.GaussianRandomWalk("walk", steps=step_expression(steps), init_dist=pm.Normal.dist(0, 1))
 
     idata = az.from_dict(
-        prior={"walk": np.zeros((1, 2, lengths[0]))},
-        posterior={"walk": np.zeros((1, 2, lengths[1]))},
+        {
+            "prior": {"walk": np.zeros((1, 2, lengths[0]))},
+            "posterior": {"walk": np.zeros((1, 2, lengths[1]))},
+        },
     )
     for count, length, source in zip((4, 7), lengths, ("prior", "posterior"), strict=True):
         model.set_data("n_steps", np.int64(count))
@@ -613,8 +615,7 @@ def test_random_walk_validates_draws_against_indexed_steps(tmp_path):
         pm.GaussianRandomWalk("walk", steps=counts[0], init_dist=pm.Normal.dist(0, 1))
 
     idata = az.from_dict(
-        prior={"walk": np.zeros((1, 2, 5))},
-        posterior={"walk": np.zeros((1, 2, 9))},
+        {"prior": {"walk": np.zeros((1, 2, 5))}, "posterior": {"walk": np.zeros((1, 2, 9))}},
     )
     for values, length, source in (([4, 8], 5, "prior"), ([8], 9, "posterior")):
         model.set_data("counts", np.array(values))
@@ -644,7 +645,7 @@ def test_random_walk_length_from_same_stored_matrix_entry(tmp_path, select_count
         )
 
     idata = az.from_dict(
-        prior={"walk": np.zeros((1, 2, 9))}, posterior={"walk": np.zeros((1, 2, 1))}
+        {"prior": {"walk": np.zeros((1, 2, 9))}, "posterior": {"walk": np.zeros((1, 2, 1))}}
     )
     for index, source in ((0, "prior"), (-1, "posterior")):
         model.set_data("row", np.int64(index))
@@ -675,8 +676,10 @@ def test_random_walk_length_with_a_latent_index_stays_symbolic(tmp_path):
 
     # Each group has a valid length conditional on its own draws of row.
     idata = az.from_dict(
-        prior={"row": [[0, 0]], "walk": np.zeros((1, 2, 5))},
-        posterior={"row": [[1, 1]], "walk": np.zeros((1, 2, 9))},
+        {
+            "prior": {"row": np.array([[0, 0]]), "walk": np.zeros((1, 2, 5))},
+            "posterior": {"row": np.array([[1, 1]]), "walk": np.zeros((1, 2, 9))},
+        },
     )
     report = export_html(model, tmp_path / "model.html", idata=idata)
     description = payload(report.read_text(encoding="utf-8"))
@@ -699,8 +702,10 @@ def test_random_walk_and_pointwise_transform_validate_shape_without_dims(tmp_pat
     initial = np.zeros((1, 2, *initial_shape))
     resized = np.zeros((1, 2, *resized_shape))
     idata = az.from_dict(
-        prior={"walk": initial, "scale": np.exp(initial)},
-        posterior={"walk": resized, "scale": np.exp(resized)},
+        {
+            "prior": {"walk": initial, "scale": np.exp(initial)},
+            "posterior": {"walk": resized, "scale": np.exp(resized)},
+        },
     )
     for (series, length), source in ((initial_shape, "prior"), (resized_shape, "posterior")):
         model.set_data("sigma", np.linspace(0.3, 0.7, series))
@@ -811,7 +816,9 @@ def test_failed_expression_does_not_supply_an_unnamed_predictor(tmp_path):
     assert set(constants) == before
     np.testing.assert_array_equal(array_constant(leaf, constants), x)
 
-    idata = az.from_dict(posterior={"a": [[1.0]], "b": [[2.0]], "c": [[3.0]]})
+    idata = az.from_dict(
+        {"posterior": {"a": np.array([[1.0]]), "b": np.array([[2.0]]), "c": np.array([[3.0]])}}
+    )
     report = export_html(model, tmp_path / "model.html", idata=idata)
     description = payload(report.read_text(encoding="utf-8"))
     nodes = {node["name"]: node for node in description["nodes"]}
@@ -862,7 +869,7 @@ def test_group_summaries_discover_indexed_parameters_independently(tmp_path, sha
         pm.Normal("y", mu=alpha[county], sigma=scale[county], observed=[1.0, 2.0, 3.0])
 
     idata = az.from_dict(
-        posterior={"alpha": [[[1.0, 2.0, 3.0], [1.5, 2.5, 3.5]]]},
+        {"posterior": {"alpha": np.array([[[1.0, 2.0, 3.0], [1.5, 2.5, 3.5]]])}},
         coords={"county": ["north", "south", "west"]},
         dims={"alpha": ["county"]},
     )
@@ -920,7 +927,7 @@ def test_observation_rows_require_opt_in(
         early = pm.Exponential("early", 1)
         late = pm.Exponential("late", 1)
         counts = np.ma.array([9, 3, 70, 5, 6, 8, 2, 1, 80, 4], mask=(x == 2) | (x == 8))
-        with pytest.warns(pm.ImputationWarning):
+        with pytest.warns(pm.exceptions.ImputationWarning):
             pm.Poisson(
                 "counts", mu=pm.math.switch(switch >= x.astype(int), early, late), observed=counts
             )
@@ -974,7 +981,7 @@ def test_inference_draws_keep_coordinates_and_graph(tmp_path):
         coords={"feature": ["width", "<length>"], "site": ["a", "b"]},
     )
     prior = xr.Dataset({"scalar": (("chain", "draw"), [[1.0, 2.0]])})
-    idata = az.InferenceData(posterior=posterior, prior=prior)
+    idata = xr.DataTree.from_dict({"posterior": posterior, "prior": prior})
 
     plain = payload(export_html(model, tmp_path / "plain.html").read_text(encoding="utf-8"))
     html = export_html(model, tmp_path / "fit.html", idata=idata, max_draws=3).read_text(
@@ -1027,7 +1034,7 @@ def test_forest_intervals_use_full_posterior_and_follow_model_group_order(tmp_pa
         },
         coords={"school": ["B", "A", "C"], "feature": ["age", "income"]},
     )
-    idata = az.InferenceData(posterior=posterior)
+    idata = xr.DataTree.from_dict({"posterior": posterior})
 
     def report(limit, inference=idata):
         return payload(
@@ -1051,7 +1058,9 @@ def test_forest_intervals_use_full_posterior_and_follow_model_group_order(tmp_pa
     assert "forest" not in thin["draws"][ids["base"]]["posterior"]
     assert (
         "forest"
-        not in report(1, az.InferenceData(prior=posterior))["draws"][ids["effect"]]["prior"]
+        not in report(1, xr.DataTree.from_dict({"prior": posterior}))["draws"][ids["effect"]][
+            "prior"
+        ]
     )
     assert "draws" not in report(0)
     assert "draws" not in report(20, None)
@@ -1318,7 +1327,7 @@ def test_root_distributions_before_and_after_fitting(tmp_path):
         pm.Normal("hidden_parent", mu=pm.Normal.dist(), sigma=1)
         pm.Flat("improper")
         pm.CustomDist("custom", logp=lambda value: pm.logp(pm.Normal.dist(), value))
-    prior = az.from_dict(prior={"beta": np.zeros((1, 3, 2))}, dims={"beta": ["feature"]})
+    prior = az.from_dict({"prior": {"beta": np.zeros((1, 3, 2))}}, dims={"beta": ["feature"]})
     plain = payload(export_html(model, tmp_path / "plain.html").read_text())
     fitted = payload(export_html(model, tmp_path / "fit.html", idata=prior).read_text())
     nodes = {node["name"]: node for node in plain["nodes"]}
@@ -1557,7 +1566,7 @@ def test_data_clock_follows_typed_row_labels_and_export_limits(tmp_path):
     posterior = draws.isel(visit=[2, 0, 1], site=[2, 0, 1]).transpose(
         "chain", "site", "draw", "visit"
     )
-    idata = az.InferenceData(prior=draws, posterior=posterior)
+    idata = xr.DataTree.from_dict({"prior": draws, "posterior": posterior})
     declarations = {"visit": {"data": "yearfraction", "label": "Follow-up", "unit": "years"}}
 
     def export(include=True, **kwargs):
@@ -1585,7 +1594,7 @@ def test_data_clock_follows_typed_row_labels_and_export_limits(tmp_path):
 
     bad = posterior.assign_coords(yearfraction=("visit", [0.125, 0.75, 100.0]))
     for saved in [bad, posterior.assign_coords(visit=["second", "unknown", "first"])]:
-        idata.posterior = saved
+        idata["posterior"] = saved
         report, nodes = export()
         assert "time" not in report["draws"][nodes["level"]["id"]]["posterior"]
 
@@ -1623,7 +1632,7 @@ def test_time_axis_priority_and_saved_metadata(tmp_path):
         {"level": (("chain", "draw", "visit"), [[[6, 9]]])},
         coords={"yearfraction": ("visit", [0.125, 0.75], {"axis": "T", "units": "years"})},
     )
-    idata = az.InferenceData(posterior=dataset)
+    idata = xr.DataTree.from_dict({"posterior": dataset})
 
     def report(time_axes=None):
         path = export_html(
@@ -1656,7 +1665,7 @@ def test_calendar_duplicates_and_unlabeled_random_walk_steps(tmp_path):
     with pm.Model(coords={"stamp": dates}) as model:
         pm.Data("observed_data", [2, 3], dims="stamp")
         pm.GaussianRandomWalk("walk", steps=2, init_dist=pm.Normal.dist())
-    idata = az.from_dict(prior={"walk": [[[4, 5, 6]]]})
+    idata = az.from_dict({"prior": {"walk": np.array([[[4, 5, 6]]])}})
     report = payload(
         export_html(
             model,
@@ -1676,8 +1685,8 @@ def test_time_export_preserves_finite_draws_when_some_are_missing(tmp_path):
     with pm.Model(coords={"time": [0.0, 0.5]}) as model:
         pm.Normal("level", dims="time")
     idata = az.from_dict(
-        posterior={"level": [[[1.0, 2.0], [3.0, np.nan], [5.0, 7.0]]]},
-        coords=model.coords,
+        {"posterior": {"level": np.array([[[1.0, 2.0], [3.0, np.nan], [5.0, 7.0]]])}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"level": ["time"]},
     )
     report = payload(export_html(model, tmp_path / "forest.html", idata=idata).read_text())
@@ -1708,9 +1717,11 @@ def test_marked_data_clock_requires_permitted_aligned_rows(
         {"level": (("chain", "draw", "row"), [[[1.0, 2.0, 3.0]]])},
         coords={"row": rows, "measured_time": ("row", times, {"axis": "T"})},
     )
-    idata = az.InferenceData(
-        posterior=saved,
-        constant_data=xr.Dataset({"measured_time": ("row", times)}, coords={"row": rows}),
+    idata = xr.DataTree.from_dict(
+        {
+            "posterior": saved,
+            "constant_data": xr.Dataset({"measured_time": ("row", times)}, coords={"row": rows}),
+        },
     )
     if changed:
         model.set_data("measured_time", [20.0, 30.0, 40.0])
@@ -1737,7 +1748,9 @@ def test_marked_timezone_coordinate_preserves_calendar_time(tmp_path):
         {"level": (("chain", "draw", "row"), [[[1.0, 2.0]]])},
         coords={"row": rows, "timestamp": ("row", stamps, {"axis": "T"})},
     )
-    path = export_html(model, tmp_path / "calendar.html", idata=az.InferenceData(posterior=saved))
+    path = export_html(
+        model, tmp_path / "calendar.html", idata=xr.DataTree.from_dict({"posterior": saved})
+    )
     report = payload(path.read_text())
     axes = report["draws"][report["nodes"][0]["id"]]["posterior"]["time"]
     choice = axes["choices"][axes["default"]]
@@ -1799,7 +1812,7 @@ def test_solver_grid_requires_matching_declared_state_labels(tmp_path):
         rate = pm.Normal("rate")
         pm.Deterministic("trajectory", solver([1.0, 2.0], [rate]), dims=("visit", "species"))
     draws = az.from_dict(
-        posterior={"trajectory": [[[[2, 4], [3, 5], [4, 6]]]]},
+        {"posterior": {"trajectory": np.array([[[[2, 4], [3, 5], [4, 6]]]])}},
         coords={"visit": visits, "species": ["Lynx", "Otter"]},
         dims={"trajectory": ["visit", "species"]},
     )
@@ -1871,7 +1884,7 @@ def test_walk_uses_marked_saved_times_before_ordinal_fallback(tmp_path, time_axe
     path = export_html(
         model,
         tmp_path / "walk-clock.html",
-        idata=az.InferenceData(prior=saved),
+        idata=xr.DataTree.from_dict({"prior": saved}),
         time_axes=time_axes,
     )
     report = payload(path.read_text())

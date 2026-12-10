@@ -5,12 +5,12 @@ import operator
 import statistics
 
 import numpy as np
-from pymc.distributions import mixture
 from pymc.distributions.censored import CensoredRV
 from pymc.distributions.continuous import FlatRV, HalfCauchy, HalfFlatRV
 from pymc.distributions.custom import CustomDistRV, CustomSymbolicDistRV
 from pymc.distributions.discrete import DiscreteUniformRV
 from pymc.distributions.distribution import DiracDeltaRV
+from pymc.distributions.mixture import MixtureRV
 from pymc.distributions.multivariate import DirichletMultinomialRV, _LKJCholeskyCovRV
 from pymc.distributions.timeseries import RandomWalkRV
 from pymc.distributions.transforms import Ordered
@@ -34,9 +34,6 @@ from ._expressions import (
 from ._gaussian_process import marginal_matern52
 from ._prior import model_chart
 from ._shapes import ModelShapes, stored_array, vector_entry
-
-# PyMC 5.23 calls the same mixture operator MarginalMixtureRV.
-_MIXTURE_RV = getattr(mixture, "MixtureRV", None) or mixture.MarginalMixtureRV
 
 _PARAMETER_NAMES = {
     random_ops.BernoulliRV: ("p",),
@@ -114,12 +111,6 @@ def _named_parameters(labels, params, refs, names, constants):
 
 def _describe_parameters(op, params, refs, names, constants, *, nested=False):
     labels = _PARAMETER_NAMES.get(type(op), ())
-    if type(op) is HalfCauchy.rv_type and len(params) == 2:
-        # Older PyMC versions pass a zero location to PyTensor's HalfCauchy.
-        if _literal_equals(without_padding(params[0], refs), 0):
-            params = params[1:]
-        else:
-            labels = ("loc", "beta")
     # An unfamiliar operator signature can still expose its inputs positionally.
     if len(labels) != len(params):
         label = "Operator parameter" if nested else "Parameter"
@@ -285,10 +276,8 @@ def _stacked_weights(weights, refs):
         return None
     if isinstance(node.op, MakeVector) and len(node.inputs) == 2:
         return tuple(node.inputs)
-    if isinstance(node.op, Join) and len(node.inputs) == 3:
-        axis, *padded = node.inputs
-        if not (_literal_equals(axis, weights.ndim - 1) or _literal_equals(axis, -1)):
-            return None
+    if isinstance(node.op, Join) and node.op.axis == weights.ndim - 1 and len(node.inputs) == 2:
+        padded = node.inputs
         # Stacking batched probabilities appends a singleton mixture axis to each input.
         order = (*range(weights.ndim - 1), "x")
         if all(
@@ -436,7 +425,7 @@ def _distribution(
     )
     if type(op) is CensoredRV:
         return _censored_distribution(raw_params, shape, refs, names, constants), chart
-    if type(op) is _MIXTURE_RV:
+    if type(op) is MixtureRV:
         if zero_inflated := _zero_inflated_poisson(raw_params, shape, refs, names, constants):
             return zero_inflated, chart
     params = _equation_parameters(op, raw_params, refs, shape)
@@ -519,7 +508,7 @@ def _masked_write(variable):
         node
         and isinstance(node.op, AdvancedIncSubtensor)
         and node.op.set_instead_of_inc
-        and len(node.inputs) == 3
+        and node.op.idx_list == (0,)
     ):
         base, values, index = node.inputs
         if isinstance(index, TensorConstant) and index.dtype == "bool" and index.ndim:
@@ -535,7 +524,7 @@ def imputation_masks(model):
     masks = {}
     for combined in model.deterministics:
         source = combined
-        # PyMC 5.23 wraps the Deterministic in an elementwise identity.
+        # Unwrap the named view of the reconstructed series.
         if (node := combined.owner) and (
             isinstance(op := node.op, ViewOp)
             or (isinstance(op, Elemwise) and isinstance(op.scalar_op, Identity))

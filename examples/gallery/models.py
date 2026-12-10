@@ -137,12 +137,14 @@ def forest_draws(model):
         [[[0.60, 0.30, 0.10], [0.15, 0.55, 0.30]], [[0.65, 0.20, 0.15], [0.30, 0.40, 0.30]]]
     )
     idata = from_dict(
-        posterior={"p": p[None, ...]}, coords=model.coords, dims={"p": ["forest", "species"]}
+        {"posterior": {"p": p[None, ...]}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
+        dims={"p": ["forest", "species"]},
     )
-    idata.posterior = idata.posterior.sel(
+    idata["posterior"] = idata.posterior.dataset.sel(
         forest=["South", "North"], species=["ebony", "pine", "oak"]
     )
-    idata.posterior = idata.posterior.transpose("chain", "draw", "species", "forest")
+    idata["posterior"] = idata.posterior.dataset.transpose("chain", "draw", "species", "forest")
     return idata
 
 
@@ -195,11 +197,11 @@ def trolley_draws(model):
     values = [(*point, *evaluate(*point)) for point in points]
     samples = dict(zip(inputs + outputs, zip(*values, strict=True), strict=True))
     idata = from_dict(
-        posterior={name: np.array(values)[None, ...] for name, values in samples.items()},
-        coords=model.coords,
+        {"posterior": {name: np.array(values)[None, ...] for name, values in samples.items()}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={name: list(dims) for name, dims in model.named_vars_to_dims.items()},
     )
-    idata.posterior = idata.posterior.sel(
+    idata["posterior"] = idata.posterior.dataset.sel(
         scenario=["Action and contact", "Baseline", "Action and intention"],
         response=[7, 2, 5, 1, 6, 3, 4],
     ).transpose("chain", "draw", "response", "scenario", "cumulative boundary", "cutpoint")
@@ -234,14 +236,16 @@ def measurement_error():
 
 def measurement_draws(model):
     idata = from_dict(
-        posterior={
-            "mar_est": [[[5.1, 7.2, 9.3], [5.3, 7.5, 9.5]]],
-            "div_est": [[[7.7, 9.1, 11.3], [7.6, 9.2, 11.4]]],
+        {
+            "posterior": {
+                "mar_est": np.array([[[5.1, 7.2, 9.3], [5.3, 7.5, 9.5]]]),
+                "div_est": np.array([[[7.7, 9.1, 11.3], [7.6, 9.2, 11.4]]]),
+            }
         },
-        coords=model.coords,
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"mar_est": ["region"], "div_est": ["region"]},
     )
-    idata.posterior = idata.posterior.sel(region=["Highlands", "Coast", "Central"])
+    idata["posterior"] = idata.posterior.dataset.sel(region=["Highlands", "Coast", "Central"])
     return idata
 
 
@@ -258,7 +262,7 @@ def cafe_waiting_times():
         packed = pm.LKJCholeskyCov(
             "chol_cov", n=2, eta=2, sd_dist=pm.HalfCauchy.dist(beta=2), compute_corr=False
         )
-        chol = pm.Deterministic("chol", pm.expand_packed_triangular(2, packed))
+        chol = pm.Deterministic("chol", pm.math.expand_packed_triangular(2, packed))
         sigma_cafe = pm.Deterministic(
             "sigma_cafe", pt.sqrt(pt.sum(chol**2, axis=1)), dims="coefficient"
         )
@@ -275,11 +279,11 @@ def cafe_waiting_times():
 
 def cafe_draws(model):
     idata = from_dict(
-        posterior={"ab_cafe": [[[[4.5, -1.25], [8.5, 2.25]]]]},
-        coords=model.coords,
+        {"posterior": {"ab_cafe": np.array([[[[4.5, -1.25], [8.5, 2.25]]]])}},
+        coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"ab_cafe": ["café", "coefficient"]},
     )
-    idata.posterior = idata.posterior.transpose("chain", "draw", "coefficient", "café")
+    idata["posterior"] = idata.posterior.dataset.transpose("chain", "draw", "coefficient", "café")
     return idata
 
 
@@ -309,10 +313,12 @@ def spatial_tool_counts():
 
 def spatial_draws(model):
     return from_dict(
-        posterior={
-            "g": [[[0.6, -0.75, 0.25], [-0.4, 0.2, 0.9]]],
-            "a": [[1.1, 0.7]],
-            "bp": [[0.35, 0.65]],
+        {
+            "posterior": {
+                "g": np.array([[[0.6, -0.75, 0.25], [-0.4, 0.2, 0.9]]]),
+                "a": np.array([[1.1, 0.7]]),
+                "bp": np.array([[0.35, 0.65]]),
+            }
         },
         coords={"society": ["Atoll", "Harbor", "Reef"]},
         dims={"g": ["society"]},
@@ -396,8 +402,12 @@ def lotka_volterra_draws(model):
     times = [2, 0, 3, 1]
     species = [1, 0]
     return from_dict(
-        posterior={name: parameters[None, :, index] for index, name in enumerate(_LOTKA_PARAMETERS)}
-        | {"trajectory": trajectories[:, times][:, :, species].transpose(0, 2, 1)[None, ...]},
+        {
+            "posterior": {
+                name: parameters[None, :, index] for index, name in enumerate(_LOTKA_PARAMETERS)
+            }
+            | {"trajectory": trajectories[:, times][:, :, species].transpose(0, 2, 1)[None, ...]}
+        },
         coords={
             "time": np.asarray(model.coords["time"])[times],
             "species": np.asarray(model.coords["species"])[species],

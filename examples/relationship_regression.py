@@ -62,7 +62,7 @@ def write_report(model, path):
         pm.sample_posterior_predictive(
             idata, extend_inferencedata=True, random_seed=42, progressbar=False
         )
-    idata.extend(prior)
+    idata.update({name: prior[name] for name in ("prior", "prior_predictive")})
     return export_html(model, path, idata=idata, include_predictive=True, max_draws=200)
 
 

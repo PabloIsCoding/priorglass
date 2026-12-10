@@ -13,7 +13,7 @@ def _has_probability_vector(values, category_count):
     return False
 
 
-def describe_categories(model, nodes, draws, idata, alignment, describe_axis):
+def describe_categories(model, nodes, draws, inference_groups, alignment, describe_axis):
     by_id = {node["id"]: node for node in nodes}
     for node in nodes:
         distribution = node["distribution"]
@@ -55,7 +55,7 @@ def describe_categories(model, nodes, draws, idata, alignment, describe_axis):
         source_id = probabilities["id"]
         sources = {}
         for group, samples in draws.get(source_id, {}).items():
-            saved_axes = alignment.axes(getattr(idata, group), probabilities)
+            saved_axes = alignment.axes(inference_groups.get(group), probabilities)
             if all(axis.model_rows is not None for axis in saved_axes.values()) and (
                 _has_probability_vector(samples["values"], shape[-1])
             ):

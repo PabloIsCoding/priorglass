@@ -7,8 +7,8 @@ from importlib.resources import files
 from pathlib import Path
 from string import Template
 
-from arviz import InferenceData
 from pymc import Model
+from xarray import DataTree
 
 from ._categories import describe_categories
 from ._coordinates import describe_coordinates, describe_model_coordinates
@@ -49,7 +49,7 @@ def export_html(
     path: str | Path,
     *,
     max_values: int = 50,
-    idata: InferenceData | None = None,
+    idata: DataTree | None = None,
     max_draws: int = 500,
     relationships: Mapping | None = None,
     include_predictive: bool = False,
@@ -60,8 +60,8 @@ def export_html(
 
     Positive `max_values` includes histograms and summary statistics over all
     finite entries in data and observed variables. Use zero to omit summaries.
-    If supplied, `idata` adds prior and posterior
-    draws for matching variables. `max_draws` caps the number per group and
+    An `xarray.DataTree` supplied as `idata` adds prior and posterior draws for
+    matching variables. `max_draws` caps the number per group and
     coordinate across all chains. Set it to zero to omit inference draws.
     `relationships` overrides axes and fixed inputs for a deterministic name
     or a (distribution variable, parameter) pair. Set `include_predictive`
@@ -73,6 +73,11 @@ def export_html(
     Plotting recorded rows or using a data clock requires `include_observed_points`.
     Existing files at `path` are overwritten.
     """
+    if idata is not None and not isinstance(idata, DataTree):
+        raise TypeError("idata must be an xarray.DataTree")
+    inference_groups = (
+        {name: group.dataset for name, group in idata.children.items()} if idata is not None else {}
+    )
     constants = {}
     object_keys = {}
     model_axis = partial(describe_model_coordinates, object_keys=object_keys)
@@ -80,7 +85,11 @@ def export_html(
     masks = imputation_masks(model)
     description = describe_model(model, max_values, constants, model_axis, masks)
     clocks = TimeAxes(
-        model, description["nodes"], time_axes, include_observed_points and max_values > 0, idata
+        model,
+        description["nodes"],
+        time_axes,
+        include_observed_points and max_values > 0,
+        inference_groups,
     )
     clocks.describe_recorded(description["nodes"], model_axis, masks)
     describe_switch_views(
@@ -90,18 +99,20 @@ def export_html(
         coefficient_feature_dims(model, description["nodes"]) if idata is not None else {}
     )
     alignment = DrawAlignment(model.coords, feature_dims)
-    draws = describe_draws(description["nodes"], idata, max_draws, alignment, draw_axis, clocks)
-    describe_categories(model, description["nodes"], draws, idata, alignment, model_axis)
+    draws = describe_draws(
+        description["nodes"], inference_groups, max_draws, alignment, draw_axis, clocks
+    )
+    describe_categories(model, description["nodes"], draws, inference_groups, alignment, model_axis)
     if include_observed_points and max_values > 0:
         describe_measurements(
-            model, description["nodes"], draws, idata, alignment, constants, model_axis
+            model, description["nodes"], draws, inference_groups, alignment, constants, model_axis
         )
     if draws:
         description["draws"] = draws
     functions = describe_relationships(
         model,
         description["nodes"],
-        idata,
+        inference_groups,
         max_draws,
         max_values,
         relationships,
@@ -111,7 +122,9 @@ def export_html(
         model_axis,
         alignment,
     )
-    describe_forests(description["nodes"], draws, idata, functions.get("group_summaries", {}))
+    describe_forests(
+        description["nodes"], draws, inference_groups, functions.get("group_summaries", {})
+    )
     _mark_fitted_nodes(description["nodes"], draws, functions)
     if functions:
         description["relationships"] = functions

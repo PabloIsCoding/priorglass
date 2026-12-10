@@ -6,6 +6,8 @@ The graph previews model priors, observed values, and small group comparisons di
 
 ## Usage
 
+The exporter requires Python 3.12 or later and supports PyMC 6 starting at 6.4. Install it from this checkout with `pip install .`. The package brings in PyTensor 3 (3.3.8 or later) and ArviZ 1 (1.3 or later).
+
 ```python
 import pymc as pm
 
@@ -40,12 +42,14 @@ Run `uv run python examples/hierarchical_regression.py` to see indexed group eff
 
 ### Prior and posterior draws
 
-Pass the ArviZ `InferenceData` returned by PyMC as `idata`.
+Pass the `xarray.DataTree` returned by PyMC 6 as `idata`.
 
 ```python
 idata = pm.sample(model=model)
 export_html(model, "fitted_model.html", idata=idata, max_draws=200)
 ```
+
+Add the `prior` and `prior_predictive` groups from `pm.sample_prior_predictive()` if you want to compare prior and fitted draws. Use `pm.sample_posterior_predictive(idata, model=model, extend_inferencedata=True)` to add posterior predictive outcomes.
 
 Use **Before fitting** and **After fitting** beside **Variables** to switch the whole graph in one click. The report opens on **After fitting** when fitted results are available. An inspector with fitted results can show its node in either view while you explore the rest of the graph. Use **Follow graph** to restore that node. Clicking either graph option applies it to all nodes.
 

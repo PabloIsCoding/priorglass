@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–21 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples.
+Milestones 1–22 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
 
 ## Project history
 
@@ -28,6 +28,7 @@ Milestones 1–21 are complete. The [offline gallery](README.md#offline-model-ga
 | [20 · Offline gallery](#20-organize-the-gallery-and-clean-up-old-reports) | One index links sixteen tutorial models and six feature examples, with a node to open in every report. Numerical checks run in pytest and rebuild metadata stays beside the gallery, so readers can share just the HTML. |
 | Predator–prey prior plots | The exporter now handles the lower bound of a truncated Normal when choosing a plotting range. All six predator–prey parameter priors can be inspected before sampling. |
 | [21 · Missing gallery details](#21-restore-missing-details-in-the-gallery) | The coal report shows both switchpoint bounds and how it restores missing counts. Named distribution parameters, café visit counts and a fitted trolley slice expose values already present in the models and draws. The inspectors explain where to find grouped and categorical results. |
+| [22 · PyMC 6 migration](#22-migrate-the-exporter-to-pymc-6) | Modelers can export a PyMC 6.4 model before sampling or pass its sampled `xarray.DataTree` to the same API. All 22 rebuilt reports preserve the graph, model distributions, formulas and data summaries used to explain the model offline. |
 
 ## 1. Export one model end to end
 
@@ -401,3 +402,16 @@ The exported data provided a separate check on what the browser could draw. All 
 | Trolley category-probability relationships and group-only response plots | Choose how readers would compare categories, groups and scenarios across predictor settings. Milestone 21 covers the scalar `phi` slice and makes the existing fitted probability table easier to find. |
 | Other missing relationship curves | The model-only linear example supplies no coefficient draws. The measurement-error `div_est` relationship lacks joint draws for `a`, `bA` and `bR`. The spatial example supplies posterior draws only. Additional curves would require a decision about which draws to supply. |
 | General indexed-write formulas and external black-box likelihoods | Other indexed writes may add to or overwrite arbitrary rows and need their own semantics. The black-box example exposes inputs and observations, but its external NumPy log-likelihood has no symbolic expression to render. |
+
+## 22. Migrate the exporter to PyMC 6
+
+**Completed.** The installed wheel passed review on PyMC 6.4.0, PyTensor 3.3.8, ArviZ 1.3.0 and NumPy 2.5.5. All 206 source tests and 74 installed-wheel checks passed. In the [radon report](reports/gallery/tutorials/radon.html), `alpha` shows the county intervals and `y_like` shows the fitted means and posterior predictive intervals offline.
+
+Install the visualizer in a current PyMC 6 environment, export an unsampled model, then pass the result of `pm.sample()` to the same `export_html(model, path, idata=...)` API. A recipient can open either HTML file from disk and inspect model assumptions, observed values and fitted results with the network disconnected. PyMC 6 is the sole supported PyMC major version for this milestone.
+
+### Acceptance and handoff
+
+- Update the dependencies, lockfile, examples, tests and installation instructions for PyMC 6, PyTensor 3 and ArviZ 1. Bootstrap the source and wheel environments and verify the installed package on the locked stack.
+- Use a small labeled model to check the model-only export and a fitted export with actual PyMC sampling results. Verify coordinate-specific plotted values against the returned `xarray.DataTree`, including prior and posterior predictive results where offered. Preserve the existing 94% highest-density intervals, joint draws and source labels.
+- Run the README checks and rebuild all sixteen tutorial reports and six feature reports from the installed wheel. Retain the existing numerical and offline browser checks, including rate/scale conventions, imputation, time and coordinate ordering. Use known inputs and draws as the reference when sampler results differ between versions.
+- Hand off the rebuilt gallery index and the radon report. In offline Chromium, inspect `alpha` by county and the mean relationship and posterior predictive intervals on `y_like`.

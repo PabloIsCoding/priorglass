@@ -33,7 +33,7 @@ def write_report(path):
             compute_convergence_checks=False,
         )
 
-    idata.extend(prior)
+    idata.update({name: prior[name] for name in ("prior", "prior_predictive")})
     return export_html(model, path, idata=idata, max_draws=200)
 
 

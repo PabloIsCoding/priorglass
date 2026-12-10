@@ -12,9 +12,8 @@ from pytensor.tensor.math import Dot, Sum
 from pytensor.tensor.subtensor import (
     AdvancedIncSubtensor,
     AdvancedSubtensor,
-    AdvancedSubtensor1,
     Subtensor,
-    get_idx_list,
+    indices_from_subtensor,
 )
 from pytensor.tensor.type_other import MakeSlice, NoneTypeT, SliceConstant
 from pytensor.tensor.variable import TensorConstant
@@ -84,6 +83,21 @@ def _index(index, refs, budget, constants):
     return _expression(index, refs, budget, constants)
 
 
+def _index_operand(array, indices, refs):
+    """Display a leading expanded axis followed by a full slice as a new-axis index."""
+    if array in refs or not array.owner or not isinstance(array.owner.op, DimShuffle):
+        return array, indices
+    (source,) = array.owner.inputs
+    added = array.ndim - source.ndim
+    if (
+        added > 0
+        and tuple(array.owner.op.new_order) == ("x",) * added + tuple(range(source.ndim))
+        and indices[:added] == (slice(None),) * added
+    ):
+        return source, (None,) * added + indices[added:]
+    return array, indices
+
+
 def _is_matmul(op):
     return isinstance(op, Dot) or isinstance(op, Blockwise) and isinstance(op.core_op, Dot)
 
@@ -108,8 +122,7 @@ def _matmul_operands(var, refs):
         and tuple(column.owner.op.new_order) == (0, "x")
         and column.owner.inputs[0].ndim == 1
     ):
-        # Both supported PyTensor versions implement matrix @ vector via
-        # promotion to a column matrix and removal of the final unit axis.
+        # A matrix product can promote a vector to a column and remove the final unit axis.
         return matrix, column.owner.inputs[0]
     return None
 
@@ -154,7 +167,9 @@ def coefficient_feature_dims(model, nodes):
 
 
 def _packed_cholesky(op, inputs):
-    if not isinstance(op, AdvancedIncSubtensor) or not op.set_instead_of_inc or len(inputs) != 4:
+    if not (
+        isinstance(op, AdvancedIncSubtensor) and op.set_instead_of_inc and op.idx_list == (0, 1)
+    ):
         return None
     zeros, packed, rows, columns = inputs
     if (
@@ -222,13 +237,11 @@ def _expression(var, refs, budget, constants):
             "args": [_expression(arg, refs, budget, constants) for arg in inputs],
         }
     if isinstance(op, Join):
-        axis, *arrays = inputs
-        if isinstance(axis, TensorConstant):
-            return {
-                "op": "concatenate",
-                "args": [_expression(arg, refs, budget, constants) for arg in arrays],
-                "options": {"axis": int(axis.data)},
-            }
+        return {
+            "op": "concatenate",
+            "args": [_expression(arg, refs, budget, constants) for arg in inputs],
+            "options": {"axis": op.axis},
+        }
     if isinstance(op, Alloc):
         return {
             "op": "alloc",
@@ -250,9 +263,10 @@ def _expression(var, refs, budget, constants):
                 "op": "expand_packed_triangular",
                 "args": [_literal(str(size)), _expression(packed, refs, budget, constants)],
             }
-    if isinstance(op, Subtensor | AdvancedSubtensor | AdvancedSubtensor1):
-        indices = get_idx_list(inputs, getattr(op, "idx_list", None))
-        args = [_expression(inputs[0], refs, budget, constants)]
+    if isinstance(op, Subtensor | AdvancedSubtensor):
+        indices = indices_from_subtensor(inputs[1:], op.idx_list)
+        array, indices = _index_operand(inputs[0], indices, refs)
+        args = [_expression(array, refs, budget, constants)]
         args.extend(_index(index, refs, budget, constants) for index in indices)
         return {"op": "index", "args": args}
     if isinstance(op, Sum):

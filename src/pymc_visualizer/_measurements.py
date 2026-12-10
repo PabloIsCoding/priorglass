@@ -5,7 +5,9 @@ from ._model import data_array
 from ._time import numeric_values
 
 
-def describe_measurements(model, nodes, draws, idata, alignment, constants, describe_axis):
+def describe_measurements(
+    model, nodes, draws, inference_groups, alignment, constants, describe_axis
+):
     by_id = {node["id"]: node for node in nodes}
     for node in nodes:
         distribution = node["distribution"]
@@ -56,7 +58,7 @@ def describe_measurements(model, nodes, draws, idata, alignment, constants, desc
         numeric, valid = numeric_values(observed)
         sources = {}
         for group, samples in draws.get(latent["id"], {}).items():
-            saved = alignment.axes(getattr(idata, group), latent)[dim]
+            saved = alignment.axes(inference_groups.get(group), latent)[dim]
             if saved.model_rows is not None and any(
                 value is not None for series in samples["values"] for value in series
             ):

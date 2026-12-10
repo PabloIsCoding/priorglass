@@ -68,10 +68,10 @@ def _marked_clock(array, dim):
 
 
 class TimeAxes:
-    def __init__(self, model, nodes, options, include_rows, idata):
+    def __init__(self, model, nodes, options, include_rows, inference_groups):
         self.model = model
         self.include_rows = include_rows
-        self.constant_data = getattr(idata, "constant_data", None)
+        self.constant_data = inference_groups.get("constant_data")
         self.data_dims = {node["name"]: node["dims"] for node in nodes if node["role"] == "Data"}
         self.declarations = self._declarations(options, nodes)
         self.structural = {}

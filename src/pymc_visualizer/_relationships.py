@@ -582,7 +582,7 @@ class _Grid:
             return [values[index : index + width] for index in range(0, len(values), width)]
         return values
 
-    def sources(self, idata, limit):
+    def sources(self, inference_groups, limit):
         sources = {}
         missing = set()
         nonfinite_sources = []
@@ -593,7 +593,7 @@ class _Grid:
             }
             return sources, missing, nonfinite_sources
         for source in ("posterior", "prior"):
-            dataset = getattr(idata, source, None)
+            dataset = inference_groups.get(source)
             if not limit or dataset is None:
                 continue
             samples = {}
@@ -697,8 +697,8 @@ def _fixed_draws_match(grid, draw_group, predictive_group, outcome, limit):
     return True
 
 
-def _predictive_layers(grid, model, node, family, idata, limit):
-    inputs = getattr(idata, "constant_data", None)
+def _predictive_layers(grid, model, node, family, inference_groups, limit):
+    inputs = inference_groups.get("constant_data")
     if (
         inputs is None
         or grid.rows is None
@@ -729,7 +729,7 @@ def _predictive_layers(grid, model, node, family, idata, limit):
         groups = [0] * int(np.sum(keep))
     layers = {}
     for source in ("posterior", "prior"):
-        dataset = getattr(idata, source + "_predictive", None)
+        dataset = inference_groups.get(source + "_predictive")
         if dataset is None or node["name"] not in dataset.data_vars:
             continue
         outcome = dataset[node["name"]]
@@ -747,7 +747,7 @@ def _predictive_layers(grid, model, node, family, idata, limit):
         axis = grid.alignment.axis(outcome, node, axes[0], 0, related_dims=related_dims)
         if axis.model_rows != list(range(grid.rows)):
             continue
-        if not _fixed_draws_match(grid, getattr(idata, source, None), dataset, outcome, limit):
+        if not _fixed_draws_match(grid, inference_groups.get(source), dataset, outcome, limit):
             continue
         selection = select_draws(outcome, axes, limit)
         if selection is None:
@@ -833,9 +833,9 @@ def _target_expressions(nodes):
                 yield node, param["name"], param["tree"], family
 
 
-def _prediction_payload(grid, model, node, family, idata, limit):
+def _prediction_payload(grid, model, node, family, inference_groups, limit):
     try:
-        return _predictive_layers(grid, model, node, family, idata, limit)
+        return _predictive_layers(grid, model, node, family, inference_groups, limit)
     except (ValueError, TypeError, IndexError, OverflowError, NotImplementedError):
         # xarray may accept coordinates or data types that cannot be aligned to
         # model rows. The model-function plot is independent of that layer.
@@ -955,7 +955,7 @@ def _shares_group_summary(summary, labels, coefficients, describe_axis):
 def describe_relationships(
     model,
     nodes,
-    idata,
+    inference_groups,
     max_draws,
     max_values,
     overrides,
@@ -1037,7 +1037,7 @@ def describe_relationships(
                 )
                 _validate_target(grid, node)
                 limit = min(max_draws, 8 if len(grid.axes) == 2 else 40)
-                sources, missing, nonfinite_sources = grid.sources(idata, limit)
+                sources, missing, nonfinite_sources = grid.sources(inference_groups, limit)
                 plot = {
                     "axes": [axis.payload() for axis in grid.axes],
                     "fixed": grid.fixed_labels,
@@ -1086,7 +1086,7 @@ def describe_relationships(
                 layers = (
                     {}
                     if grid.fixed_arrays
-                    else _prediction_payload(grid, model, node, family, idata, max_draws)
+                    else _prediction_payload(grid, model, node, family, inference_groups, max_draws)
                 )
                 if layers:
                     target["predictive"] = layers
