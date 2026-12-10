@@ -61,3 +61,56 @@ def describe_categories(model, nodes, draws, idata, alignment, describe_axis):
             ):
                 sources[group] = [saved_axes[dim].model_rows for dim in dims]
         node["categories"] = {"variable": source_id, "axes": axes, "sources": sources}
+
+
+def _cumulative_probabilities(tree, graph, rank):
+    """Recognize adjacent differences along the last axis of a probability table."""
+    if tree.get("op") != "sub" or len(tree["args"]) != 2:
+        return None
+    inputs = []
+    for operand, bounds in zip(tree["args"], (("1", None), (None, "-1")), strict=True):
+        if operand["op"] != "index" or len(operand["args"]) != rank + 1:
+            return None
+        base, *leading, category = operand["args"]
+        if base["op"] != "ref" or any(
+            axis != {"op": "slice", "args": [None, None, None]} for axis in leading
+        ):
+            return None
+        expected = [None if bound is None else {"op": "literal", "text": bound} for bound in bounds]
+        if category != {"op": "slice", "args": [*expected, None]}:
+            return None
+        inputs.append(base["id"])
+    if inputs[0] == inputs[1]:
+        base = graph[inputs[0]].get("formula_tree", {})
+        if base.get("op") == "concatenate" and base["options"]["axis"] in (-1, rank - 1):
+            return inputs[0]
+    return None
+
+
+def category_relationship_notes(graph):
+    """Explain category-axis formulas that the scalar relationship grid cannot plot."""
+    notes = {}
+    for node in graph.values():
+        if not (categories := node.get("categories")):
+            continue
+        probabilities = graph[categories["variable"]]
+        if not (tree := probabilities.get("formula_tree")):
+            continue
+        axes = categories["axes"]
+        count = len(axes[-1]["labels"])
+        where = f" for a {axes[0]['name']}" if len(axes) == 2 else ""
+        panel = f"Category probabilities on {node['name']}"
+        if "posterior" in categories["sources"]:
+            guidance = f"In After fitting, open {panel} to see all {count} probabilities{where}."
+        elif "prior" in categories["sources"]:
+            guidance = f"Open {panel} to see all {count} probabilities{where} from prior draws."
+        else:
+            guidance = f"Open {panel} for the labels and to view probabilities with aligned draws."
+        note = (
+            "This calculation works across a category axis. "
+            f"A relationship plot needs one value per predictor setting. {guidance}"
+        )
+        notes.setdefault(probabilities["id"], note)
+        if cumulative := _cumulative_probabilities(tree, graph, len(axes)):
+            notes.setdefault(cumulative, note)
+    return notes

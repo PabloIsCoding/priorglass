@@ -101,6 +101,17 @@ def write_tutorial(key, model, path, idata):
         path,
         idata=idata,
         include_predictive=key == "radon",
+        relationships={
+            "phi": {
+                "axes": [
+                    {"variable": "action", "range": [0, 1]},
+                    {"variable": "intention", "range": [0, 1]},
+                ],
+                "fixed": {"contact": 0},
+            },
+        }
+        if key == "ordinal-trolley"
+        else None,
         include_observed_points=key.startswith("linear-regression")
         or key
         in {

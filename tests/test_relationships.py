@@ -49,12 +49,57 @@ def test_grouped_matrix_indexes_both_columns_in_model_order(tmp_path):
     )
     _, relationships, ids = report_data(model, tmp_path, idata=idata)
     means = plot(relationships, ids, "y")
+    group = relationships["group_summaries"][ids["site_idx"]]
+    assert group["labels"] == ["East", "West"]
+    assert group["counts"] == [2, 2]
     assert means["groups"]["values"] == ["East", "West"]
     assert means["sources"]["posterior"]["values"] == [[[2, 1], [3, 7]]]
+
+    _, relationships, ids = report_data(model, tmp_path, max_values=0)
+    group = relationships["group_summaries"][ids["site_idx"]]
+    assert group["labels"] == ["East", "West"]
+    assert "counts" not in group
 
     idata.posterior = idata.posterior.assign_coords(coefficient=["b", "b"])
     _, relationships, ids = report_data(model, tmp_path, idata=idata)
     assert not plot(relationships, ids, "y")["sources"]
+
+
+@pytest.mark.parametrize("max_values", [50, 0])
+def test_group_only_relationship_explains_where_to_read_counts(
+    tmp_path, hierarchical_model, probability_name, max_values
+):
+    _, relationships, ids = report_data(hierarchical_model(), tmp_path, max_values=max_values)
+    for name in (probability_name, "observed"):
+        entry = target(relationships, ids, name)
+        assert "plot" not in entry
+        assert "no independent predictor" in entry["note"]
+        assert ("Open group_index for observations by group" in entry["note"]) == bool(max_values)
+
+
+def test_unnamed_matrix_lookup_preserves_existing_labeled_group(tmp_path):
+    with pm.Model(coords={"site": ["East", "West"]}) as model:
+        site = pm.Data("site_idx", [1, 0, 1])
+        afternoon = pm.Data("afternoon", [0, 0, 1])
+        baseline = pm.Normal("baseline", dims="site")
+        adjustments = pm.Normal("adjustments", shape=(2, 2))
+        pm.Deterministic("site_baseline", baseline[site])
+        pm.Deterministic("other_adjustment", adjustments[site, 0])
+        pm.Deterministic("site_wait", baseline[site] + afternoon)
+        pm.Deterministic("other_wait", adjustments[site, 0] + afternoon)
+    _, relationships, ids = report_data(model, tmp_path)
+    group = relationships["group_summaries"][ids["site_idx"]]
+    assert group["labels"] == ["East", "West"]
+    assert group["counts"] == [1, 2]
+    assert group["coefficients"] == [ids["baseline"]]
+    assert "Open site_idx" in target(relationships, ids, "site_baseline")["note"]
+    assert "Open site_idx" not in target(relationships, ids, "other_adjustment")["note"]
+    site_plot = plot(relationships, ids, "site_wait")
+    assert site_plot["groups"]["values"] == ["East", "West"]
+    assert site_plot["group_input"] == ids["site_idx"]
+    other_plot = plot(relationships, ids, "other_wait")
+    assert other_plot["groups"]["values"] == ["0", "1"]
+    assert "group_input" not in other_plot
 
 
 def test_scalar_functions_use_joint_draws_recompute_dependencies_and_share_grids(tmp_path):

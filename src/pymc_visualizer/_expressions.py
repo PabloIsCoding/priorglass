@@ -33,7 +33,7 @@ _INFIX = {
     "matmul": ("@", 2),
     "pow": ("**", 3),
 }
-_FUNCTIONS = {"abs", "exp", "log", "sqrt", "sin", "cos", "tanh", "neg", "sigmoid", "sign"}
+_FUNCTIONS = {"abs", "cos", "exp", "floor", "log", "neg", "sigmoid", "sign", "sin", "sqrt", "tanh"}
 
 
 def differential_equation(var):
@@ -296,6 +296,15 @@ def _expression(var, refs, budget, constants):
         name = raw_name.lower()
         if name == "identity":
             return _expression(inputs[0], refs, budget, constants)
+        if (
+            name == "floor"
+            and isinstance(arg := inputs[0], TensorConstant)
+            and arg not in refs
+            and arg.ndim == 0
+        ):
+            value = np.floor(np.asarray(arg.data, dtype=var.dtype)).item()
+            if np.isfinite(value):
+                return _literal("-0.0" if value == 0 and np.signbit(value) else str(int(value)))
         if name in _INFIX or name in _FUNCTIONS or name in {"reciprocal", "switch"}:
             operands = [without_padding(arg, refs) for arg in inputs]
             if max(arg.ndim for arg in operands) < var.ndim:

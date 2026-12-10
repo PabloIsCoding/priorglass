@@ -5,6 +5,7 @@ import arviz as az
 import numpy as np
 import pandas as pd
 import pymc as pm
+import pytensor.scalar as ps
 import pytensor.tensor as pt
 import pytest
 import xarray as xr
@@ -897,8 +898,18 @@ def test_switchpoint_subset_omits_unsurveyed_years(tmp_path):
     assert node["ordered_observations"] == {"x": year[surveyed].tolist(), "y": list(range(6))}
 
 
-@pytest.mark.parametrize(("include_rows", "max_values"), [(False, 50), (True, 50), (True, 0)])
-def test_observation_rows_require_opt_in(tmp_path, include_rows, max_values):
+@pytest.mark.parametrize(
+    ("include_rows", "max_values", "elementwise_copy"),
+    [(False, 50, False), (True, 50, False), (True, 0, False), (True, 50, True)],
+)
+def test_observation_rows_require_opt_in(
+    tmp_path, include_rows, max_values, elementwise_copy, monkeypatch
+):
+    if elementwise_copy:
+        # PyMC 5.23 creates a Deterministic with an elementwise Identity copy.
+        monkeypatch.setattr(
+            pm.model.core, "view_op", pt.elemwise.Elemwise(ps.identity), raising=False
+        )
     with pm.Model() as model:
         intercept = pm.Normal("intercept")
         slope = pm.Normal("slope")
@@ -908,7 +919,7 @@ def test_observation_rows_require_opt_in(tmp_path, include_rows, max_values):
         switch = pm.DiscreteUniform("switch", lower=0, upper=9)
         early = pm.Exponential("early", 1)
         late = pm.Exponential("late", 1)
-        counts = np.ma.array(np.arange(10), mask=x == 2)
+        counts = np.ma.array([9, 3, 70, 5, 6, 8, 2, 1, 80, 4], mask=(x == 2) | (x == 8))
         with pytest.warns(pm.ImputationWarning):
             pm.Poisson(
                 "counts", mu=pm.math.switch(switch >= x.astype(int), early, late), observed=counts
@@ -922,6 +933,9 @@ def test_observation_rows_require_opt_in(tmp_path, include_rows, max_values):
     relationships = description.get("relationships", {})
     assert nodes["two_vectors"]["id"] not in relationships.get("targets", {})
     measured = nodes["counts_observed"]
+    combined = nodes["counts"]
+    assert combined["formula"] == "restore_row_order(counts_observed, counts_unobserved)"
+    assert "fill their original positions" in combined["formula_note"]
     mean = measured["distribution"]["parameters"][0]
     assert mean["expression"] == "(early if switch >= row coordinate else late)[observed rows]"
     if max_values:
@@ -936,10 +950,12 @@ def test_observation_rows_require_opt_in(tmp_path, include_rows, max_values):
     if include_rows and max_values:
         assert measured["ordered_observations"] == {
             "x": x.tolist(),
-            "y": [0, 1, None, 3, 4, 5, 6, 7, 8, 9],
+            "y": [9, 3, None, 5, 6, 8, 2, 1, None, 4],
         }
     else:
         assert "ordered_observations" not in measured
+    if not max_values:
+        assert measured["summary"] is None
 
 
 def test_inference_draws_keep_coordinates_and_graph(tmp_path):
@@ -1229,10 +1245,30 @@ def test_discrete_uniform_prior_includes_both_bounds(tmp_path):
         pm.DiscreteUniform("singleton", lower=4, upper=4)
     report = export_html(model, tmp_path / "discrete-uniform.html")
     year, singleton = payload(report.read_text())["nodes"]
+    assert [(p["name"], p["expression"]) for p in year["distribution"]["parameters"]] == [
+        ("lower", "1851"),
+        ("upper", "1961"),
+    ]
     assert year["chart"]["kind"] == "mass"
     np.testing.assert_array_equal(year["chart"]["x"], np.arange(1851, 1962))
     np.testing.assert_allclose(year["chart"]["y"], 1 / 111)
     assert singleton["chart"] == {"kind": "mass", "x": [4], "y": [1.0]}
+
+
+@pytest.mark.parametrize("family", ["Exponential", "Gamma"])
+def test_distribution_equation_names_the_scale(tmp_path, family):
+    with pm.Model() as model:
+        if family == "Exponential":
+            pm.Exponential("parameter", lam=4)
+        else:
+            pm.Gamma("parameter", alpha=2, beta=4)
+    report = payload(export_html(model, tmp_path / "parameter.html").read_text())
+    params = report["nodes"][0]["distribution"]["parameters"]
+    assert [param["name"] for param in params] == (
+        ["scale"] if family == "Exponential" else ["shape", "scale"]
+    )
+    numerator, _, denominator = params[-1]["expression"].partition("/")
+    assert float(numerator) / float(denominator or 1) == 0.25
 
 
 def test_truncated_normal_prior_respects_coordinate_bounds(tmp_path):
@@ -1731,7 +1767,9 @@ def test_observed_walk_without_named_dimensions_opens_on_steps(tmp_path):
     ],
 )
 def test_time_plot_keeps_gap_in_imputed_observations(tmp_path, values, dims, expected):
-    with pm.Model(coords={"time": [0.0, 0.125, 0.75], "site": ["North", "South"]}) as model:
+    with pm.Model(
+        name="survey", coords={"time": [0.0, 0.125, 0.75], "site": ["North", "South"]}
+    ) as model:
         pm.Normal("reading", observed=values, dims=dims)
     path = export_html(model, tmp_path / "missing-reading.html", include_observed_points=True)
     report = payload(path.read_text())
@@ -1740,6 +1778,16 @@ def test_time_plot_keeps_gap_in_imputed_observations(tmp_path, values, dims, exp
     axes = recorded["time"]
     assert axes["choices"][axes["default"]]["x"] == [0.0, 0.125, 0.75]
     assert recorded["values"] == [[value] for value in expected]
+    combined = next(node for node in report["nodes"] if node["name"] == "survey::reading")
+    # Each time after the first has one observed and one missing cell in the 2D case.
+    operation, parts = (
+        ("restore_cell_positions", "cells") if len(dims) == 2 else ("restore_row_order", "rows")
+    )
+    assert combined["formula"] == (
+        f"{operation}(survey::reading_observed, survey::reading_unobserved)"
+    )
+    assert f"Recorded {parts} come from survey::reading_observed" in combined["formula_note"]
+    assert f"Missing {parts} come from survey::reading_unobserved" in combined["formula_note"]
 
 
 def test_solver_grid_requires_matching_declared_state_labels(tmp_path):
@@ -1763,19 +1811,49 @@ def test_solver_grid_requires_matching_declared_state_labels(tmp_path):
     assert "time" not in posterior
 
 
-def test_observed_times_survive_use_in_an_unrelated_masked_deterministic(tmp_path):
+@pytest.mark.parametrize(
+    ("base", "reading_name", "forecast_name"),
+    [
+        (pt.zeros, "reading", "forecast"),
+        (pt.empty, "reading", "forecast"),
+        (pt.empty, "projection_observed", "projection_unobserved"),
+    ],
+    ids=["zero-filled", "empty", "manual-component-names"],
+)
+def test_observed_times_survive_use_in_an_unrelated_masked_deterministic(
+    tmp_path, base, reading_name, forecast_name
+):
     with pm.Model(coords={"time": [4, 8], "year": [1900, 1910, 1920]}) as model:
-        reading = pm.Normal("reading", observed=[12.0, 14.0], dims="time")
-        forecast = pm.Normal("forecast", shape=1)
+        reading = pm.Normal(reading_name, observed=[12.0, 14.0], dims="time")
+        forecast = pm.Normal(forecast_name, shape=1)
         measured = np.array([True, False, True])
-        combined = pt.set_subtensor(pt.zeros(3)[~measured], forecast)
+        combined = pt.set_subtensor(base((3,))[~measured], forecast)
         pm.Deterministic("projection", pt.set_subtensor(combined[measured], reading), dims="year")
     path = export_html(model, tmp_path / "projection.html", include_observed_points=True)
-    node = next(node for node in payload(path.read_text())["nodes"] if node["name"] == "reading")
+    nodes = {node["name"]: node for node in payload(path.read_text())["nodes"]}
+    assert nodes["projection"]["formula"] is None
+    assert "AdvancedIncSubtensor" in nodes["projection"]["formula_note"]
+    node = nodes[reading_name]
     recorded = node["time_values"]
     time = recorded["time"]
     assert time["choices"][time["default"]]["x"] == [4, 8]
     assert recorded["values"] == [[12], [14]]
+
+
+@pytest.mark.parametrize("kind", ["overlapping_masks", "increment"])
+def test_indexed_writes_do_not_claim_imputation_without_exact_reconstruction(tmp_path, kind):
+    with pm.Model() as model:
+        present = np.array([True, False, True, False])
+        missing = np.roll(~present, 1) if kind == "overlapping_masks" else ~present
+        recorded = pm.Normal("recorded", observed=[8.0, 4.0])
+        withheld = pm.Normal("withheld", shape=2)
+        partial = pt.set_subtensor(pt.empty((4,))[missing], withheld)
+        write = pt.inc_subtensor if kind == "increment" else pt.set_subtensor
+        pm.Deterministic("result", write(partial[present], recorded))
+    report = payload(export_html(model, tmp_path / "result.html").read_text())
+    result = next(node for node in report["nodes"] if node["name"] == "result")
+    assert result["formula"] is None
+    assert "AdvancedIncSubtensor" in result["formula_note"]
 
 
 @pytest.mark.parametrize(

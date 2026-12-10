@@ -142,10 +142,13 @@ function mountRelationship(panel, target, entry, relationship, sources, predicti
   const group = groups ? drawSelector(controls, groups.label, groups.values) : null;
   if (group) {
     const positions = relationship.group_positions;
-    const previous = positions.indexOf(groupSelection.get(relationship.group_input));
+    const previous = positions
+      ? positions.indexOf(groupSelection.get(relationship.group_input)) : state.groupIndex;
     if (previous >= 0) group.selectedIndex = previous;
-    group.addEventListener("change", () =>
-      groupSelection.set(relationship.group_input, positions[group.selectedIndex]));
+    group.addEventListener("change", () => {
+      if (positions) groupSelection.set(relationship.group_input, positions[group.selectedIndex]);
+      else state.groupIndex = group.selectedIndex;
+    });
   }
   const view = surfaceAvailable ? drawSelector(controls, "View", [
     sourceKeys.length ? "Surface" : "3D", "2D slice",

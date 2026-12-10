@@ -9,18 +9,20 @@ from pymc.distributions import mixture
 from pymc.distributions.censored import CensoredRV
 from pymc.distributions.continuous import FlatRV, HalfCauchy, HalfFlatRV
 from pymc.distributions.custom import CustomDistRV, CustomSymbolicDistRV
+from pymc.distributions.discrete import DiscreteUniformRV
 from pymc.distributions.distribution import DiracDeltaRV
 from pymc.distributions.multivariate import DirichletMultinomialRV, _LKJCholeskyCovRV
 from pymc.distributions.timeseries import RandomWalkRV
 from pymc.distributions.transforms import Ordered
+from pytensor.compile.ops import ViewOp
 from pytensor.graph import ancestors
 from pytensor.raise_op import Assert
-from pytensor.scalar.basic import Cast, ScalarConstant, Second, Sub
-from pytensor.tensor.basic import Join, MakeVector
+from pytensor.scalar.basic import Cast, Identity, ScalarConstant, Second, Sub
+from pytensor.tensor.basic import AllocEmpty, Join, MakeVector
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.random import basic as random_ops
 from pytensor.tensor.random.op import RandomVariable
-from pytensor.tensor.subtensor import Subtensor
+from pytensor.tensor.subtensor import AdvancedIncSubtensor, Subtensor
 from pytensor.tensor.variable import TensorConstant
 
 from ._expressions import (
@@ -43,6 +45,9 @@ _PARAMETER_NAMES = {
     random_ops.CategoricalRV: ("p",),
     random_ops.DirichletRV: ("a",),
     DirichletMultinomialRV: ("n", "a"),
+    DiscreteUniformRV: ("lower", "upper"),
+    random_ops.ExponentialRV: ("scale",),
+    random_ops.GammaRV: ("shape", "scale"),
     HalfCauchy.rv_type: ("beta",),
     random_ops.HalfNormalRV: ("loc", "sigma"),
     random_ops.LogNormalRV: ("mu", "sigma"),
@@ -52,11 +57,6 @@ _PARAMETER_NAMES = {
     random_ops.PoissonRV: ("mu",),
     random_ops.StudentTRV: ("nu", "mu", "sigma"),
     random_ops.UniformRV: ("lower", "upper"),
-}
-
-_COMPONENT_PARAMETER_NAMES = {
-    **_PARAMETER_NAMES,
-    random_ops.ExponentialRV: ("scale",),
 }
 
 
@@ -113,8 +113,7 @@ def _named_parameters(labels, params, refs, names, constants):
 
 
 def _describe_parameters(op, params, refs, names, constants, *, nested=False):
-    parameter_names = _COMPONENT_PARAMETER_NAMES if nested else _PARAMETER_NAMES
-    labels = parameter_names.get(type(op), ())
+    labels = _PARAMETER_NAMES.get(type(op), ())
     if type(op) is HalfCauchy.rv_type and len(params) == 2:
         # Older PyMC versions pass a zero location to PyTensor's HalfCauchy.
         if _literal_equals(without_padding(params[0], refs), 0):
@@ -514,6 +513,63 @@ def data_array(var):
     return values.astype(var.dtype, copy=False) if cast and values is not None else values
 
 
+def _masked_write(variable):
+    node = variable.owner
+    if (
+        node
+        and isinstance(node.op, AdvancedIncSubtensor)
+        and node.op.set_instead_of_inc
+        and len(node.inputs) == 3
+    ):
+        base, values, index = node.inputs
+        if isinstance(index, TensorConstant) and index.dtype == "bool" and index.ndim:
+            mask = index.data
+            if values.ndim == 1 and values.type.shape[0] in (None, np.count_nonzero(mask)):
+                return base, values, mask
+    return None
+
+
+def imputation_masks(model):
+    """Find PyMC's reconstruction of a masked observed variable."""
+    observed, free = set(model.observed_RVs), set(model.free_RVs)
+    masks = {}
+    for combined in model.deterministics:
+        source = combined
+        # PyMC 5.23 wraps the Deterministic in an elementwise identity.
+        if (node := combined.owner) and (
+            isinstance(op := node.op, ViewOp)
+            or (isinstance(op, Elemwise) and isinstance(op.scalar_op, Identity))
+        ):
+            source = node.inputs[0]
+        if (outer := _masked_write(source)) is None:
+            continue
+        partial, measured, present = outer
+        # PyMC names imputation components after the original variable. Ordinary observed
+        # variables carry an observations tag, which is deprecated to read directly.
+        if (
+            measured not in observed
+            or model.named_vars.get(f"{combined.name}_observed") is not measured
+            or "observations" in vars(measured.tag)
+            or (inner := _masked_write(partial)) is None
+        ):
+            continue
+        base, unobserved, missing = inner
+        if (
+            unobserved in free
+            and model.named_vars.get(f"{combined.name}_unobserved") is unobserved
+            and base.owner
+            and isinstance(base.owner.op, AllocEmpty)
+            and base.ndim == present.ndim
+            and all(
+                length in (None, size)
+                for length, size in zip(base.type.shape, present.shape, strict=True)
+            )
+            and np.array_equal(present, ~missing)
+        ):
+            masks[measured] = (combined, unobserved, present)
+    return masks
+
+
 def _censoring_counts(values, bounds):
     counts = {}
     for label, bound in zip(("lower", "upper"), bounds, strict=True):
@@ -539,7 +595,7 @@ def _category_totals(values, dims, coords, describe_axis):
     return {"name": dim, "labels": describe_axis(labels)["labels"], "counts": totals.tolist()}
 
 
-def describe_model(model, max_values, constants, describe_axis):
+def describe_model(model, max_values, constants, describe_axis, masks):
     max_values = operator.index(max_values)
     if max_values < 0:
         raise ValueError("max_values must be nonnegative")
@@ -559,6 +615,10 @@ def describe_model(model, max_values, constants, describe_axis):
             ("Potential", model.potentials),
         )
         for var in variables_in_role
+    }
+    reconstructions = {
+        combined: (measured, missing, mask.ndim)
+        for measured, (combined, missing, mask) in masks.items()
     }
     model_shapes = ModelShapes()
     dim_sizes = {}
@@ -612,7 +672,19 @@ def describe_model(model, max_values, constants, describe_axis):
         tree, formula_note = None, None
         distribution = None
         chart = None
-        if role in {"Deterministic", "Potential"}:
+        if var in reconstructions:
+            measured, missing, rank = reconstructions[var]
+            part = "rows" if rank == 1 else "cells"
+            tree = {
+                "op": "restore_row_order" if rank == 1 else "restore_cell_positions",
+                "args": [{"op": "ref", "id": refs[source]} for source in (measured, missing)],
+            }
+            formula_note = (
+                f"Recorded {part} come from {measured.name}. "
+                f"Missing {part} come from {missing.name}. "
+                "The two sources fill their original positions."
+            )
+        elif role in {"Deterministic", "Potential"}:
             tree, formula_note = inspect_expression(
                 var, {key: node_id for key, node_id in refs.items() if key is not var}, constants
             )
@@ -639,6 +711,16 @@ def describe_model(model, max_values, constants, describe_axis):
                 distribution["explanation"] = (
                     f"The model constrains the values to be {order}{positive}."
                 )
+                if shape and len(shape) == 1 and shape[0] is not None and dims and dims[0]:
+                    distribution["probability_note"] = (
+                        f"The {shape[0]} values on the {dims[0]} axis are ordered. "
+                        f"This report has no model density for individual {dims[0]} values."
+                    )
+                else:
+                    distribution["probability_note"] = (
+                        "The values are ordered. This report has no model density "
+                        "for an individual ordered value."
+                    )
         nodes.append(
             {
                 "id": ids[name],

@@ -1,56 +1,14 @@
 """Recover ordered observations from row-wise switchpoint models."""
 
 import numpy as np
-from pytensor.compile.ops import ViewOp
-from pytensor.tensor.subtensor import AdvancedIncSubtensor
 
 from ._expressions import array_constant, expression_text
 from ._model import data_array
 
 
-def imputation_masks(model):
-    """Map each observed variable to its joined deterministics and observed masks."""
-    observed, free = set(model.observed_RVs), set(model.free_RVs)
-    masks = {}
-    for variable in model.deterministics:
-        joined = variable.owner
-        if joined and isinstance(joined.op, ViewOp):
-            joined = joined.inputs[0].owner
-        if not (
-            joined
-            and isinstance(joined.op, AdvancedIncSubtensor)
-            and joined.op.set_instead_of_inc
-            and len(joined.inputs) == 3
-        ):
-            continue
-        remainder, measured, observed_index = joined.inputs
-        partial = remainder.owner
-        if not (
-            measured in observed
-            and partial
-            and isinstance(partial.op, AdvancedIncSubtensor)
-            and partial.op.set_instead_of_inc
-            and len(partial.inputs) == 3
-            and partial.inputs[1] in free
-        ):
-            continue
-        present = data_array(observed_index)
-        missing = data_array(partial.inputs[2])
-        if (
-            present is not None
-            and missing is not None
-            and present.dtype.kind == missing.dtype.kind == "b"
-            and present.ndim > 0
-            and np.array_equal(present, ~missing)
-        ):
-            masks.setdefault(measured, []).append((variable, present))
-    return masks
-
-
-def describe_switch_views(model, nodes, constants, include_rows):
+def describe_switch_views(model, nodes, constants, include_rows, masks):
     names = {node["id"]: node["name"] for node in nodes}
     scalar_ids = {node["id"] for node in nodes if node["shape"] == []}
-    masks = imputation_masks(model) if include_rows else {}
     for node in nodes:
         distribution = node["distribution"]
         if not distribution or distribution["family"] != "Poisson":
@@ -98,7 +56,8 @@ def describe_switch_views(model, nodes, constants, include_rows):
             or np.any(np.abs(values.astype(float)) >= 2**53)
         ):
             continue
-        if any(np.array_equal(mask, present) for _, present in masks.get(variable, ())):
+        reconstruction = masks.get(variable)
+        if reconstruction is not None and np.array_equal(mask, reconstruction[2]):
             ordered = [None] * len(axis)
             for row, value in zip(np.flatnonzero(mask), values.tolist(), strict=True):
                 ordered[row] = value

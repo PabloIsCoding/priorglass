@@ -1266,6 +1266,54 @@ def test_offline_review_views(tmp_path):
         browser.close()
 
 
+def test_offline_group_counts_only_share_selection_with_matching_relationships(tmp_path):
+    with pm.Model(coords={"site": ["East", "West"]}) as model:
+        site = pm.Data("site_idx", [1, 0, 1])
+        afternoon = pm.Data("afternoon", [0, 0, 1])
+        baseline = pm.Normal("baseline", dims="site")
+        adjustments = pm.Normal("adjustments", shape=(2, 2))
+        pm.Deterministic("site_wait", baseline[site] + afternoon)
+        pm.Deterministic("other_wait", adjustments[site, 0] + afternoon)
+    idata = az.from_dict(
+        posterior={"baseline": [[[4.0, 8.0]]], "adjustments": [[[[2.0, 3.0], [5.0, 6.0]]]]},
+        coords=model.coords,
+        dims={"baseline": ["site"]},
+    )
+    report = export_html(model, tmp_path / "groups.html", idata=idata)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        groups = open_variable(page, "site_idx")
+        expect(groups.locator(".group-counts li")).to_have_text(["East1", "West2"])
+        groups.get_by_role("button", name="West").click()
+        page.keyboard.press("Escape")
+
+        named = open_variable(page, "site_wait")
+        named.get_by_text("Open relationship plot", exact=True).click()
+        expect(
+            named.get_by_role("combobox", name="site_idx").locator("option:checked")
+        ).to_have_text("West")
+        page.keyboard.press("Escape")
+
+        unnamed = open_variable(page, "other_wait")
+        unnamed.get_by_text("Open relationship plot", exact=True).click()
+        selector = unnamed.get_by_role("combobox", name="site_idx")
+        expect(selector.locator("option:checked")).to_have_text("0")
+        selector.select_option(label="1")
+        page.keyboard.press("Escape")
+
+        groups = open_variable(page, "site_idx")
+        groups.get_by_role("button", name="East").click()
+        page.keyboard.press("Escape")
+        unnamed = open_variable(page, "other_wait")
+        expect(
+            unnamed.get_by_role("combobox", name="site_idx").locator("option:checked")
+        ).to_have_text("1")
+        browser.close()
+
+
 def test_offline_large_forest_keeps_axis_and_group_in_sync(tmp_path):
     counties = [f"County {index:02}" for index in range(85)]
     with pm.Model(coords={"county": counties}) as model:

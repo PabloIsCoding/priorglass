@@ -77,7 +77,8 @@ ENTRIES = {
         "The simulated floor effect is −0.6 and the normal noise SD is 0.4.",
         walkthrough=(
             "Open alpha to compare county intercepts in the forest plot. Select a county, then "
-            "open the mean relationship on y_like to compare floors and show predictive intervals."
+            "open the mean relationship on y_like to compare floors and show predictive intervals. "
+            "Open sigma_a and sd_y to see the Exponential prior scales."
         ),
     ),
     "coal-disasters": Entry(
@@ -89,8 +90,9 @@ ENTRIES = {
         "Jarrett’s UK annual counts from the tutorial (1851–1961). "
         "A NumPy mask preserves the two missing years.",
         walkthrough=(
-            "Open switchpoint for the prior over years and disasters_observed for the piecewise "
-            "rate and gaps in 1890 and 1934. The disasters reconstruction formula is unavailable."
+            "Open switchpoint for the prior over 1851–1961 and early_rate or late_rate for the "
+            "Exponential scales. Open disasters to see how recorded and missing counts fit "
+            "together, and disasters_observed to see the gaps in 1890 and 1934."
         ),
     ),
     "stochastic-volatility": Entry(
@@ -104,7 +106,8 @@ ENTRIES = {
         "exp_volatility to show the Student-t scale separately from log-volatility.",
         walkthrough=(
             "Compare the prior paths on volatility and exp_volatility. Open returns to see the "
-            "recorded series and how log-volatility sets the Student-t scale."
+            "recorded series and how log-volatility sets the Student-t scale. Open step_size "
+            "and nu for their Exponential prior scales."
         ),
     ),
     "zero-inflated-poisson": Entry(
@@ -167,8 +170,10 @@ ENTRIES = {
         "category probabilities p. Response labels 1–7 map to Categorical indices 0–6.",
         models.trolley_draws,
         walkthrough=(
-            "Open resp_obs and select Action and intention to see a retained draw’s seven "
-            "probabilities. Follow p and p_cum back to the cutpoints and predictor."
+            "In After fitting, open phi and change intention to see how action affects the "
+            "predictor at contact = 0. Open resp_obs and choose Action and intention for a "
+            "retained draw’s seven probabilities. In Before fitting, open a to see how the "
+            "ordered cutpoints constrain the prior."
         ),
     ),
     "measurement-error": Entry(
@@ -199,8 +204,9 @@ ENTRIES = {
         "Computes the original standard deviations and correlation from the Cholesky rows.",
         models.cafe_draws,
         walkthrough=(
-            "Follow chol_cov through chol to ab_cafe. Open the mean relationship on wait and "
-            "compare morning and afternoon at Harbor and Market."
+            "Open cafe_idx and select Market in Observations by group. Open the mean "
+            "relationship on wait to compare Market’s morning and afternoon waiting times. "
+            "Follow chol_cov through chol to ab_cafe to inspect individual coefficients."
         ),
     ),
     "spatial-tool-counts": Entry(
@@ -231,7 +237,8 @@ ENTRIES = {
         "Shows the training likelihood before the tutorial adds its predictive conditional.",
         walkthrough=(
             "Open y to see the Matérn 5/2 covariance with observation noise on the diagonal. The "
-            "likelihood integrates out the training function."
+            "likelihood integrates out the training function. Open ell for the Gamma prior's "
+            "shape and scale."
         ),
     ),
     "black-box-likelihood": Entry(
@@ -289,8 +296,9 @@ FEATURES = {
         hierarchical_regression.write_report,
         "Thirty synthetic binary outcomes across three groups.",
         "Model only.",
-        "Open probability to trace the indexed group effects. Open penalty for its log-probability "
-        "contribution.",
+        "Open group_index for observation counts by group. Follow probability and observed to "
+        "see how group membership determines each row's probability. Open penalty for its "
+        "log-probability contribution.",
     ),
     "fitted_regression": Feature(
         "Two-feature regression",

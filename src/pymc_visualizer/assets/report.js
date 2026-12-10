@@ -609,6 +609,7 @@ function showFormula(node) {
     mathOperator("=", "after"),
     mathExpression(node.formula_tree, equationNames),
   ), node.name + " = " + node.formula);
+  if (node.formula_note) append(panel, "p", node.formula_note);
 }
 
 function plotDisclosure(label, controls, key) {

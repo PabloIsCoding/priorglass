@@ -16,7 +16,7 @@ from ._draws import DrawAlignment, describe_draws, describe_forests
 from ._expressions import coefficient_feature_dims
 from ._layout import describe_layout
 from ._measurements import describe_measurements
-from ._model import describe_model
+from ._model import describe_model, imputation_masks
 from ._previews import describe_previews
 from ._relationships import describe_relationships
 from ._time import TimeAxes
@@ -77,13 +77,14 @@ def export_html(
     object_keys = {}
     model_axis = partial(describe_model_coordinates, object_keys=object_keys)
     draw_axis = partial(describe_coordinates, object_keys=object_keys)
-    description = describe_model(model, max_values, constants, model_axis)
+    masks = imputation_masks(model)
+    description = describe_model(model, max_values, constants, model_axis, masks)
     clocks = TimeAxes(
         model, description["nodes"], time_axes, include_observed_points and max_values > 0, idata
     )
-    clocks.describe_recorded(description["nodes"], model_axis)
+    clocks.describe_recorded(description["nodes"], model_axis, masks)
     describe_switch_views(
-        model, description["nodes"], constants, include_observed_points and max_values > 0
+        model, description["nodes"], constants, include_observed_points and max_values > 0, masks
     )
     feature_dims = (
         coefficient_feature_dims(model, description["nodes"]) if idata is not None else {}

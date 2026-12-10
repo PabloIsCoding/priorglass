@@ -12,9 +12,11 @@ import numpy as np
 from pytensor.compile.sharedvalue import SharedVariable
 from pytensor.graph import ancestors
 
+from ._categories import category_relationship_notes
 from ._coordinates import (
     axis_coordinates,
     coordinate_identity,
+    coordinate_keys,
     coordinate_positions,
     coordinates_match,
     describe_coordinates,
@@ -59,6 +61,10 @@ class _Unavailable(ValueError):
 
 class _NonFiniteData(_Unavailable):
     """The model data cannot supply a numeric value for the plot."""
+
+
+class _GroupOnly(_Unavailable):
+    """Only group membership can vary in this calculation."""
 
 
 def _constant(text):
@@ -233,12 +239,12 @@ def _coordinates(node, index, length, coords):
     return tuple(labels)
 
 
-def _group_labels(graph, coefficient_ids, coords, *, allow_matrix=False):
+def _group_labels(graph, coefficient_ids, coords):
     label_sets = []
     for node_id in coefficient_ids:
         node = graph[node_id]
         shape = node["shape"]
-        if not shape or len(shape) > (2 if allow_matrix else 1) or shape[0] is None:
+        if not shape or len(shape) > 2 or shape[0] is None:
             raise _Unavailable("Group coefficients must share a known coordinate axis.")
         label_sets.append((_dimension(node, 0), _coordinates(node, 0, shape[0], coords)))
     dim, labels = label_sets[0]
@@ -330,6 +336,7 @@ class _Grid:
         self.matrix_columns = {}
         self.row_inputs = {}
         self.group_id = None
+        self.group_coordinates = ()
         self.group_values = [(None, None)]
         self.unresolved = []
         self.axes = []
@@ -491,6 +498,11 @@ class _Grid:
             if set(candidates) - domains.keys():
                 raise ValueError("supply fixed values for every remaining data predictor")
         if not domains:
+            if self.calculation.group_indices.keys() - self.fixed.keys():
+                raise _GroupOnly(
+                    "This relationship uses group membership and has no independent predictor "
+                    "to vary."
+                )
             raise _Unavailable("Choose a predictor axis for this calculation.")
         if len(domains) > 2:
             raise _Unavailable("Choose one or two predictor axes and fix the remaining inputs.")
@@ -524,7 +536,7 @@ class _Grid:
         for node_id, coefficient_ids in self.calculation.group_indices.items():
             array = self.data[node_id]
             _check_group_indices(array)
-            labels = _group_labels(self.graph, coefficient_ids, self.coords, allow_matrix=True)
+            labels = _group_labels(self.graph, coefficient_ids, self.coords)
             display_labels = describe_coordinates(labels)["labels"]
             if node_id in self.fixed:
                 value = self.fixed[node_id]
@@ -537,6 +549,7 @@ class _Grid:
             if self.group_id is not None:
                 raise _Unavailable("Fix additional group inputs to leave one group selector.")
             self.group_id = node_id
+            self.group_coordinates = labels
             self.group_values = list(enumerate(display_labels))
 
     def evaluate(self, sample, group):
@@ -907,25 +920,36 @@ def _describe_groups(model, graph, expressions, include_counts, describe_axis):
     while pending:
         tree = pending.pop()
         if lookup := _group_lookup(tree, graph):
-            group_id, coefficient_id, column = lookup
-            if column is None:
-                lookups.setdefault(group_id, set()).add(coefficient_id)
+            group_id, coefficient_id, _ = lookup
+            lookups.setdefault(group_id, set()).add(coefficient_id)
         pending.extend(arg for arg in tree.get("args", ()) if arg is not None)
 
     summaries = {}
     for group_id, coefficients in lookups.items():
         indices = data_array(model.named_vars[graph[group_id]["name"]])
+        # Keep an established coefficient vector axis when the index also
+        # addresses matrices whose first axes may have different labels.
+        vectors = sorted(node_id for node_id in coefficients if len(graph[node_id]["shape"]) == 1)
         try:
-            labels = _group_labels(graph, coefficients, model.coords)
+            labels = _group_labels(graph, vectors or sorted(coefficients), model.coords)
             _check_group_indices(indices)
             _check_group_bounds(indices, labels)
         except _Unavailable:
             continue
-        summary = {"coefficients": sorted(coefficients), **describe_axis(labels)}
+        summary = {"coefficients": vectors, **describe_axis(labels)}
         if include_counts:
             summary["counts"] = np.bincount(indices.astype(np.intp), minlength=len(labels)).tolist()
         summaries[group_id] = summary
     return summaries
+
+
+def _shares_group_summary(summary, labels, coefficients, describe_axis):
+    if not summary:
+        return False
+    if coefficients.intersection(summary["coefficients"]):
+        return True
+    keys = coordinate_keys(summary)
+    return None not in keys and coordinate_keys(describe_axis(labels)) == keys
 
 
 def describe_relationships(
@@ -942,6 +966,7 @@ def describe_relationships(
     alignment,
 ):
     graph = {node["id"]: node for node in nodes}
+    category_notes = category_relationship_notes(graph)
     plots, targets, cache = {}, {}, {}
     expressions = list(_target_expressions(nodes))
     plot_expressions = [
@@ -1026,6 +1051,14 @@ def describe_relationships(
                 }
                 if nonfinite_sources:
                     plot["nonfinite_sources"] = nonfinite_sources
+                if grid.group_id is not None and _shares_group_summary(
+                    group_summaries.get(grid.group_id),
+                    grid.group_coordinates,
+                    calculation.group_indices[grid.group_id],
+                    describe_axis,
+                ):
+                    plot["group_input"] = grid.group_id
+                    plot["group_positions"] = [index for index, _ in grid.group_values]
                 if not sources and not max_draws:
                     plot["note"] = (
                         "This report was exported without samples. To see the plot, "
@@ -1043,10 +1076,6 @@ def describe_relationships(
                 plots[plot_id] = plot
                 cache[cache_key] = plot_id, grid
             target["plot"] = plot_id
-            if grid.group_id is not None:
-                plot = plots[plot_id]
-                plot["group_input"] = grid.group_id
-                plot["group_positions"] = [index for index, _ in grid.group_values]
             if observed_points and max_values > 0 and node["role"] == "Observed":
                 points = _observed_points(grid, model, node, family)
                 if any(point["x"] for point in points):
@@ -1066,7 +1095,23 @@ def describe_relationships(
         except _Unavailable as error:
             if key in overrides:
                 raise ValueError(f"{key}: {error}") from error
-            target["note"] = str(error)
+            target["note"] = (
+                category_notes.get(node["id"], str(error)) if param is None else str(error)
+            )
+            if isinstance(error, _GroupOnly):
+                group_names = []
+                for group_id, coefficient_ids in sorted(calculation.group_indices.items()):
+                    summary = group_summaries.get(group_id, {})
+                    if "counts" not in summary:
+                        continue
+                    try:
+                        labels = _group_labels(graph, coefficient_ids, model.coords)
+                    except _Unavailable:
+                        continue
+                    if _shares_group_summary(summary, labels, coefficient_ids, describe_axis):
+                        group_names.append(graph[group_id]["name"])
+                if group_names:
+                    target["note"] += f" Open {', '.join(group_names)} for observations by group."
         except (ValueError, TypeError, IndexError, OverflowError) as error:
             if key in overrides:
                 raise ValueError(f"{key}: {error}") from error

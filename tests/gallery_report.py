@@ -167,7 +167,12 @@ def check_report(key, payload, observations, idata, limit):
             | {(name, "disasters") for name in ("disasters_observed", "disasters_unobserved")}
         )
         chart = nodes["switchpoint"]["chart"]
-        assert nodes["switchpoint"]["distribution"]["family"] == "DiscreteUniform"
+        distribution = nodes["switchpoint"]["distribution"]
+        assert distribution["family"] == "DiscreteUniform"
+        assert [(param["name"], param["expression"]) for param in distribution["parameters"]] == [
+            ("lower", "1851"),
+            ("upper", "1961"),
+        ]
         assert chart["kind"] == "mass"
         np.testing.assert_array_equal(chart["x"], np.arange(1851, 1962))
         np.testing.assert_allclose(chart["y"], 1 / 111)
@@ -194,8 +199,10 @@ def check_report(key, payload, observations, idata, limit):
             1934,
         ]
         np.testing.assert_array_equal([v for v in ordered["y"] if v is not None], observations)
-        note = nodes["disasters"]["formula_note"]
-        assert "AdvancedIncSubtensor" in note
+        combined = nodes["disasters"]
+        assert combined["formula"] == "restore_row_order(disasters_observed, disasters_unobserved)"
+        assert "Recorded rows come from disasters_observed" in combined["formula_note"]
+        assert "Missing rows come from disasters_unobserved" in combined["formula_note"]
     elif key == "zero-inflated-poisson":
         edge_set({("ap", "y_obs"), ("al", "y_obs")})
         node = nodes["y_obs"]
@@ -268,14 +275,41 @@ def check_report(key, payload, observations, idata, limit):
         )
         assert "sigmoid" in nodes["p_cum"]["formula"]
         assert nodes["p"]["formula"] == "p_cum[:, 1:] - p_cum[:, :-1]"
+        cutpoints = nodes["a"]
+        assert cutpoints["distribution"]["family"] == "Normal"
+        assert cutpoints["chart"] is None
+        note = cutpoints["distribution"]["probability_note"]
+        assert "6 values on the cutpoint axis are ordered" in note
+        assert "no model density for individual cutpoint values" in note
+        for variable in ("p", "p_cum"):
+            (entry,) = relationships["targets"][node_id(variable)]
+            assert "plot" not in entry
+            assert "across a category axis" in entry["note"]
+            assert "Category probabilities on resp_obs" in entry["note"]
+        _, predictor = relationship("phi")
+        assert predictor["fixed"] == {"contact": 0}
+        assert predictor["axes"] == [
+            {"label": axis, "values": [0, 1], "discrete": True} for axis in ("action", "intention")
+        ]
+        assert nodes["phi"]["formula"] == "(bA * action + bI * intention) + bC * contact"
         categories = outcome["categories"]
         assert categories["axes"][-1]["labels"] == list("1234567")
         if idata is None:
             assert not categories["sources"]
+            assert not predictor["sources"]
+            assert "needs matched draws for bA, bC and bI" in predictor["note"]
         else:
-            cutpoints = np.array([-2.0, -1.2, -0.4, 0.3, 1.1, 2.4])
-            predictor = -0.75 + 0.25
-            cumulative = 1 / (1 + np.exp(-(cutpoints - predictor)))
+            posterior = idata.posterior.isel(chain=0)
+            settings = np.array([0, 1])
+            expected_grid = (
+                posterior.bA.values[:, None, None] * settings[None, None, :]
+                + posterior.bI.values[:, None, None] * settings[None, :, None]
+            )
+            curves = predictor["sources"]["posterior"]
+            assert curves["total"] == 2
+            np.testing.assert_allclose(np.asarray(curves["values"])[:, 0], expected_grid)
+            cutpoint_values = np.array([-2.0, -1.2, -0.4, 0.3, 1.1, 2.4])
+            cumulative = 1 / (1 + np.exp(-(cutpoint_values - expected_grid[0, 1, 1])))
             expected = np.diff(np.r_[0, cumulative, 1])
             row, order = categories["sources"]["posterior"]
             values = np.asarray(draws("p", "posterior")["values"]).reshape(3, 7, -1)
@@ -354,6 +388,9 @@ def check_report(key, payload, observations, idata, limit):
             "ab_cafe[:, 0][cafe_idx] + ab_cafe[:, 1][cafe_idx] * afternoon"
         )
         _, means = relationship("wait")
+        group = relationships["group_summaries"][node_id("cafe_idx")]
+        assert group["labels"] == ["Harbor", "Market"]
+        assert group["counts"] == [4, 4]
         assert means["axes"][0]["values"] == [0, 1]
         assert means["groups"]["values"] == ["Harbor", "Market"]
         if idata is None:

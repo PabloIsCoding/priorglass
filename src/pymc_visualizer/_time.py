@@ -18,7 +18,6 @@ from ._coordinates import (
 )
 from ._expressions import differential_equation
 from ._model import data_array
-from ._views import imputation_masks
 
 _TIME_NAMES = {"time", "year", "elapsed_time"}
 
@@ -300,10 +299,9 @@ class TimeAxes:
         default = priorities.index(best) if best and priorities.count(best) == 1 else None
         return {"choices": choices, "default": default, "explicit": best == 2}
 
-    def describe_recorded(self, nodes, describe_axis):
+    def describe_recorded(self, nodes, describe_axis, masks):
         if not self.include_rows:
             return
-        masks = imputation_masks(self.model)
         by_name = {node["name"]: node for node in nodes}
         for node in nodes:
             if node["role"] not in {"Data", "Observed"} or not node["shape"]:
@@ -312,11 +310,9 @@ class TimeAxes:
             source, present = node, None
             if node["role"] == "Observed":
                 # PyMC registers the compressed observations without dimensions.
-                if not node["dims"]:
-                    for combined, mask in masks.get(variable, ()):
-                        if variable.name == f"{combined.name}_observed":
-                            source, present = by_name[combined.name], mask
-                            break
+                if not node["dims"] and (reconstruction := masks.get(variable)):
+                    combined, _, present = reconstruction
+                    source = by_name[combined.name]
                 variable = self.model.rvs_to_values[variable]
             if source["id"] not in self.structural and not any(
                 self.model.coords.get(dim) is not None

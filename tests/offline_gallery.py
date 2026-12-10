@@ -143,6 +143,21 @@ def select_variable(page, name):
     return page.get_by_role("dialog", name=name, exact=True)
 
 
+def inspect_scale(page, name, scale, shape=None):
+    node = select_variable(page, name)
+    distribution = node.locator("section", has_text="Model distribution")
+    family = "Exponential" if shape is None else "Gamma"
+    expect(distribution.locator("math")).to_contain_text(family)
+    expect(distribution.locator("math")).to_contain_text("scale=")
+    if shape is not None:
+        expect(distribution.locator("math")).to_contain_text(f"shape={shape}")
+    distribution.get_by_text("Plain text", exact=True).click()
+    text = distribution.locator("code").inner_text()
+    numerator, _, denominator = text.split("scale=", 1)[1].rstrip(")").partition("/")
+    assert float(numerator) / float(denominator or 1) == scale
+    return node
+
+
 def inspect_linear(page, named_predictor):
     slope = select_variable(page, "slope")
     source = slope.get_by_role("combobox", name="Draw source")
@@ -263,14 +278,25 @@ def inspect_radon(page):
     assert -2 < predictive_range[0] < -1 and 2 < predictive_range[1] < 3
     prediction.select_option(label="Hidden")
     assert plot.evaluate("el => el.layout.yaxis.range") == posterior_range
+    view = page.get_by_role("group", name="Model view")
+    for fitting in ("Before fitting", "After fitting"):
+        view.get_by_role("button", name=fitting).click()
+        for name in ("sigma_a", "sd_y"):
+            inspect_scale(page, name, 1)
 
 
 def inspect_disasters(page):
     switchpoint = select_variable(page, "switchpoint")
     expect(switchpoint.get_by_text("Probability", exact=True)).to_be_visible()
-    compact = select_variable(page, "early_rate").bounding_box()["width"]
+    distribution = switchpoint.locator("section", has_text="Model distribution")
+    expect(distribution.locator("math")).to_contain_text("lower=1851,upper=1961")
+    distribution.get_by_text("Plain text", exact=True).click()
+    expect(distribution.locator("code")).to_have_text(
+        "switchpoint ~ DiscreteUniform(lower=1851, upper=1961)"
+    )
+    compact = inspect_scale(page, "early_rate", 1).bounding_box()["width"]
     assert compact == 400
-    select_variable(page, "late_rate")
+    inspect_scale(page, "late_rate", 1)
     measured = select_variable(page, "disasters_observed")
     expect(measured.locator(".summary-stats").get_by_text("109", exact=True)).to_be_visible()
     expect(measured.locator("math mtable")).to_contain_text("early_rate")
@@ -296,7 +322,13 @@ def inspect_disasters(page):
     expect(equation.locator("math")).to_have_css("font-size", "17.92px")
     assert select_variable(page, "early_rate").bounding_box()["width"] == compact
     combined = select_variable(page, "disasters")
-    expect(combined.get_by_text("Unsupported operation: AdvancedIncSubtensor.")).to_be_visible()
+    formula = combined.locator("section", has_text="Formula")
+    expect(formula.locator("math")).to_contain_text(
+        "restore_row_order(disasters_observed,disasters_unobserved)"
+    )
+    expect(formula).to_contain_text("Recorded rows come from disasters_observed.")
+    expect(formula).to_contain_text("Missing rows come from disasters_unobserved.")
+    expect(formula).to_contain_text("The two sources fill their original positions.")
 
 
 def check_coal_layout(page):
@@ -347,8 +379,8 @@ def check_coal_layout(page):
 
 
 def inspect_volatility(page):
-    for name in ("step_size", "nu"):
-        select_variable(page, name)
+    inspect_scale(page, "step_size", 0.1)
+    inspect_scale(page, "nu", 10)
     volatility = select_variable(page, "volatility")
     distribution = volatility.locator("section").filter(has_text="Model distribution")
     expect(distribution.locator("math")).to_contain_text("Initial value=Normal(μ=0,σ=100)")
@@ -483,11 +515,49 @@ def inspect_trolley(page):
     expect(cumulative.locator("math")).to_contain_text("sigmoid(a−dimshuffle(φ")
     expect(cumulative.locator("math")).to_contain_text("alloc(0.0,3,1)")
     expect(cumulative.locator("math")).to_contain_text("alloc(1.0,3,1)")
+    for name in ("p", "p_cum"):
+        node = select_variable(page, name)
+        relationship = node.locator("section", has_text="Relationship")
+        for fitting in ("Before fitting", "After fitting"):
+            view.get_by_role("button", name=fitting).click()
+            expect(relationship).to_contain_text("This calculation works across a category axis.")
+            expect(relationship).to_contain_text(
+                "In After fitting, open Category probabilities on resp_obs "
+                "to see all 7 probabilities for a scenario."
+            )
     cutpoints = select_variable(page, "a")
     expect(cutpoints).to_contain_text("The model constrains the values to be increasing.")
+    cutpoints.get_by_role("combobox", name="cutpoint").select_option(label="3")
+    expect(cutpoints.locator(".js-plotly-plot")).to_be_visible()
+    view.get_by_role("button", name="Before fitting").click()
+    prior = cutpoints.locator("section", has_text="Prior distribution")
+    expect(prior).to_contain_text("The 6 values on the cutpoint axis are ordered.")
+    expect(prior).to_contain_text(
+        "This report has no model density for individual cutpoint values."
+    )
+    expect(prior.locator(".js-plotly-plot")).to_have_count(0)
     predictor = select_variable(page, "phi")
     for term in ("bA·action", "bI·intention", "bC·contact"):
         expect(predictor.locator("math")).to_contain_text(term)
+    relationship = predictor.locator("section", has_text="Relationship")
+    expect(relationship).to_contain_text("Select After fitting to see them.")
+    expect(relationship.locator(".relationship-fixed dt")).to_have_text("contact")
+    expect(relationship.locator(".relationship-fixed dd")).to_have_text("0")
+    view.get_by_role("button", name="After fitting").click()
+    relationship.get_by_text("Open relationship plot", exact=True).click()
+    expect(relationship.get_by_role("status")).to_have_text(
+        "Posterior functions · 2 of 2 draws retained"
+    )
+    plot = relationship.locator(".relationship-plot")
+    expect(plot.locator(".scatterlayer")).to_be_visible()
+    intention = relationship.get_by_role("combobox", name="intention")
+    for setting, expected in [
+        ("0", [[0, -0.75], [0, -0.5]]),
+        ("1", [[0.25, -0.5], [-0.25, -0.75]]),
+    ]:
+        intention.select_option(label=setting)
+        assert plot.evaluate("el => el.data.map(trace => Array.from(trace.x))") == [[0, 1], [0, 1]]
+        assert plot.evaluate("el => el.data.map(trace => Array.from(trace.y))") == expected
 
 
 def inspect_measurement_error(page):
@@ -538,11 +608,20 @@ def inspect_cafe_waiting_times(page):
             coefficient.select_option(label=label)
             assert histogram.evaluate("el => Array.from(el.data[0].x)") == expected
 
+    view = page.get_by_role("group", name="Model view")
+    index = select_variable(page, "cafe_idx")
+    for fitting in ("Before fitting", "After fitting"):
+        view.get_by_role("button", name=fitting).click()
+        expect(index.locator(".group-counts li")).to_have_text(["Harbor4", "Market4"])
+        index.get_by_role("button", name="Market", exact=True).click()
+        expect(index.get_by_role("button", name="Market")).to_have_attribute("aria-pressed", "true")
     wait = select_variable(page, "wait")
     wait.get_by_text("Open relationship plot", exact=True).click()
     plot = wait.locator(".relationship-plot")
     expect(plot.locator(".scatterlayer")).to_be_visible()
     cafe = wait.get_by_role("combobox", name="cafe_idx")
+    expect(cafe.locator("option:checked")).to_have_text("Market")
+    assert plot.evaluate("el => el.data.map(trace => Array.from(trace.y))") == [[8.5, 10.75]]
     for label, expected in [
         ("Harbor", [[4.5, 3.25]]),
         ("Market", [[8.5, 10.75]]),
@@ -550,7 +629,6 @@ def inspect_cafe_waiting_times(page):
         cafe.select_option(label=label)
         assert plot.evaluate("el => el.data.map(trace => Array.from(trace.x))") == [[0, 1]]
         assert plot.evaluate("el => el.data.map(trace => Array.from(trace.y))") == expected
-    view = page.get_by_role("group", name="Model view")
     view.get_by_role("button", name="Before fitting").click()
     expect(cafe.locator("option:checked")).to_have_text("Market")
     assert plot.evaluate("el => el.data.map(trace => trace.name)") == ["Observed outcomes"]
@@ -595,6 +673,7 @@ def inspect_spatial_tool_counts(page):
 
 def inspect_marginal_gp(page):
     expect(page.locator("#static-view")).to_be_visible()
+    inspect_scale(page, "ell", 1, shape=2)
     outcome = select_variable(page, "y")
     expect(outcome.get_by_text("X, ell, eta, sigma", exact=True)).to_be_visible()
     distribution = outcome.locator("section", has_text="Model distribution")
@@ -707,6 +786,17 @@ def inspect_fractional_years(page):
     assert all(times == [0, 0.125, 0.75] for _, times in series)
 
 
+def inspect_group_only_relationships(page):
+    for name in ("probability", "observed"):
+        node = select_variable(page, name)
+        panel = node.locator("section", has_text="Relationship")
+        expect(panel).to_contain_text("uses group membership and has no independent predictor")
+        expect(panel).to_contain_text("Open group_index for observations by group.")
+        expect(node.locator("math")).to_be_visible()
+    index = select_variable(page, "group_index")
+    expect(index.locator(".group-counts li")).to_have_text(["North10", "Central10", "South10"])
+
+
 def test_moved_gallery_offline(tmp_path):
     built = tmp_path / "built"
     command = [
@@ -762,7 +852,7 @@ def test_moved_gallery_offline(tmp_path):
     }
     features = {
         "Linear regression before fitting": None,
-        "Hierarchical logistic regression": None,
+        "Hierarchical logistic regression": inspect_group_only_relationships,
         "Two-feature regression": None,
         "Linear relationships": None,
         "Grouped logistic relationships": None,
