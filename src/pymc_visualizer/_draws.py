@@ -192,7 +192,7 @@ def select_draws(draws, axes, limit):
     return total, selected.transpose(sample_dim, *axes).values
 
 
-def _draw_payload(draws, axes, limit, describe_axis, time_axes, node):
+def _draw_payload(draws, axes, limit, describe_axis, time_axes, node, publication):
     if axes is None:
         return None
     selection = select_draws(draws, axes, limit)
@@ -200,10 +200,20 @@ def _draw_payload(draws, axes, limit, describe_axis, time_axes, node):
         return None
     total, samples = selection
     numeric, valid = numeric_values(samples.reshape(samples.shape[0], -1).T)
+    if publication.selective and not valid.any():
+        return None
 
     descriptors = []
     for dim, saved in axes.items():
         labels = saved.labels if saved.labels is not None else range(draws.sizes[dim])
+        if not publication.allows("coordinate_labels", dim):
+            if saved.position is not None and saved.model_rows is not None:
+                labels = np.argsort(saved.model_rows).tolist()
+                axis = describe_axis(labels)
+            else:
+                axis = {"labels": list(map(str, range(len(labels)))), "keys": [None] * len(labels)}
+            descriptors.append({"position": saved.position, "name": str(dim), **axis})
+            continue
         axis = {"position": saved.position, "name": str(dim), **describe_axis(labels)}
         if saved.labels is None:
             axis["saved_keys"] = None
@@ -246,7 +256,9 @@ def _draw_payload(draws, axes, limit, describe_axis, time_axes, node):
     return payload
 
 
-def describe_draws(nodes, inference_groups, max_draws, alignment, describe_axis, time_axes):
+def describe_draws(
+    nodes, inference_groups, max_draws, alignment, describe_axis, time_axes, publication
+):
     limit = operator.index(max_draws)
     if limit < 0:
         raise ValueError("max_draws must be nonnegative")
@@ -269,6 +281,7 @@ def describe_draws(nodes, inference_groups, max_draws, alignment, describe_axis,
                 describe_axis,
                 time_axes,
                 node,
+                publication,
             )
             if payload is not None:
                 results.setdefault(node["id"], {})[group] = payload

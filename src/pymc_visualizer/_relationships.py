@@ -16,7 +16,6 @@ from ._categories import category_relationship_notes
 from ._coordinates import (
     axis_coordinates,
     coordinate_identity,
-    coordinate_keys,
     coordinate_positions,
     coordinates_match,
     describe_coordinates,
@@ -57,6 +56,10 @@ _PARAMETERS = {
 
 class _Unavailable(ValueError):
     """The expression cannot be evaluated on the proposed grid."""
+
+
+class _Withheld(_Unavailable):
+    pass
 
 
 class _NonFiniteData(_Unavailable):
@@ -324,12 +327,15 @@ def _axis_values(column, domain, discrete, count, label):
 
 
 class _Grid:
-    def __init__(self, calculation, model, graph, settings, allow_data, alignment, fixed_arrays):
+    def __init__(
+        self, calculation, model, graph, settings, allow_data, alignment, fixed_arrays, publication
+    ):
         self.calculation = calculation
         self.graph = graph
         self.coords = model.coords
         self.alignment = alignment
         self.fixed_arrays = fixed_arrays
+        self.publication = publication
         self.data = {}
         self.fixed = {}
         self.fixed_labels = {}
@@ -338,6 +344,7 @@ class _Grid:
         self.group_id = None
         self.group_coordinates = ()
         self.group_values = [(None, None)]
+        self.coordinate_labels = {}
         self.unresolved = []
         self.axes = []
         if not isinstance(settings, Mapping) or set(settings) - {"axes", "fixed"}:
@@ -385,6 +392,8 @@ class _Grid:
                 else:
                     self.unresolved.append(node_id)
                 continue
+            if self.publication.selective and not self.publication.full_rows(node):
+                raise _Withheld()
             array = self.fixed_arrays.get(node_id)
             if array is None:
                 array = data_array(model.named_vars[name])
@@ -420,6 +429,7 @@ class _Grid:
                     if dim is not None and coefficient_dim is not None and dim != coefficient_dim:
                         raise _Unavailable(f"Coefficient coordinates do not match {name}.")
                 self.matrix_columns[node_id] = _coordinates(node, 1, width, self.coords)
+                self._record_labels(dim, width)
             elif array.ndim != 1:
                 raise _Unavailable(f"Cannot identify one predictor per row of {name}.")
 
@@ -436,7 +446,8 @@ class _Grid:
                 continue
             if node_id in self.matrix_columns:
                 coordinates = self.matrix_columns[node_id]
-                labels = list(map(str, coordinates))
+                dim = _dimension(self.graph[node_id], 1)
+                labels = list(map(str, self.publication.labels(coordinates, dim)))
                 if len(set(labels)) != len(labels):
                     labels = [f"Column {i} · {label}" for i, label in enumerate(labels, 1)]
                 for column, coordinate in enumerate(coordinates):
@@ -537,7 +548,9 @@ class _Grid:
             array = self.data[node_id]
             _check_group_indices(array)
             labels = _group_labels(self.graph, coefficient_ids, self.coords)
-            display_labels = describe_coordinates(labels)["labels"]
+            dim = _published_group_dim(self.graph, coefficient_ids, self.publication)
+            display_labels = describe_coordinates(self.publication.labels(labels, dim))["labels"]
+            self._record_labels(dim, 1 if node_id in self.fixed else len(labels))
             if node_id in self.fixed:
                 value = self.fixed[node_id]
                 if value != int(value) or not 0 <= int(value) < len(labels):
@@ -551,6 +564,10 @@ class _Grid:
             self.group_id = node_id
             self.group_coordinates = labels
             self.group_values = list(enumerate(display_labels))
+
+    def _record_labels(self, dim, count):
+        if self.coords.get(dim) is not None and self.publication.allows("coordinate_labels", dim):
+            self.coordinate_labels[dim] = max(self.coordinate_labels.get(dim, 0), count)
 
     def evaluate(self, sample, group):
         bindings = {key: value for key, value in self.fixed.items() if isinstance(key, str)}
@@ -891,6 +908,15 @@ def _observed_points(grid, model, node, family):
     if observed is None or observed.shape != (grid.rows,) or observed.dtype.kind not in "biuf":
         return []
     if family == "Binomial":
+        if grid.publication.selective:
+            parameter = next(
+                term for term in node["distribution"]["parameters"] if term["name"] == "n"
+            ).get("tree", {})
+            if parameter.get("op") == "ref":
+                if not grid.publication.full_rows(grid.graph[parameter["id"]]):
+                    return []
+            elif parameter.get("op") != "literal":
+                return []
         observed = _binomial_proportions(variable, observed)
         if observed is None:
             return []
@@ -914,7 +940,20 @@ def _observed_points(grid, model, node, family):
     ]
 
 
-def _describe_groups(model, graph, expressions, include_counts, describe_axis):
+def _published_group_dim(graph, coefficient_ids, publication):
+    dims = [_dimension(graph[node_id], 0) for node_id in sorted(coefficient_ids)]
+    if all(publication.allows("coordinate_labels", dim) for dim in dims):
+        return dims[0]
+
+
+@dataclass
+class _GroupSummary:
+    payload: dict
+    labels: tuple
+    dim: str | None
+
+
+def _describe_groups(model, graph, expressions, include_counts, describe_axis, publication):
     lookups = {}
     pending = list(expressions)
     while pending:
@@ -926,30 +965,42 @@ def _describe_groups(model, graph, expressions, include_counts, describe_axis):
 
     summaries = {}
     for group_id, coefficients in lookups.items():
-        indices = data_array(model.named_vars[graph[group_id]["name"]])
+        name = graph[group_id]["name"]
+        counts = include_counts and publication.allows("summaries", name)
+        if (
+            publication.selective
+            and not counts
+            and not any(
+                publication.allows("posterior", graph[coefficient]["name"])
+                for coefficient in coefficients
+            )
+        ):
+            continue
         # Keep an established coefficient vector axis when the index also
         # addresses matrices whose first axes may have different labels.
         vectors = sorted(node_id for node_id in coefficients if len(graph[node_id]["shape"]) == 1)
         try:
-            labels = _group_labels(graph, vectors or sorted(coefficients), model.coords)
-            _check_group_indices(indices)
-            _check_group_bounds(indices, labels)
+            ordered = vectors or sorted(coefficients)
+            labels = _group_labels(graph, ordered, model.coords)
+            if counts or not publication.selective:
+                indices = data_array(model.named_vars[name])
+                _check_group_indices(indices)
+                _check_group_bounds(indices, labels)
         except _Unavailable:
             continue
-        summary = {"coefficients": vectors, **describe_axis(labels)}
-        if include_counts:
+        dim = _published_group_dim(graph, ordered, publication)
+        summary = {"coefficients": vectors, **describe_axis(labels, dim=dim)}
+        if counts:
             summary["counts"] = np.bincount(indices.astype(np.intp), minlength=len(labels)).tolist()
-        summaries[group_id] = summary
+        summaries[group_id] = _GroupSummary(summary, labels, dim)
     return summaries
 
 
-def _shares_group_summary(summary, labels, coefficients, describe_axis):
-    if not summary:
-        return False
-    if coefficients.intersection(summary["coefficients"]):
-        return True
-    keys = coordinate_keys(summary)
-    return None not in keys and coordinate_keys(describe_axis(labels)) == keys
+def _shares_group_summary(summary, labels, coefficients):
+    return summary is not None and (
+        coefficients.intersection(summary.payload["coefficients"])
+        or coordinates_match(summary.labels, labels)
+    )
 
 
 def describe_relationships(
@@ -964,10 +1015,11 @@ def describe_relationships(
     constants,
     describe_axis,
     alignment,
+    publication,
 ):
     graph = {node["id"]: node for node in nodes}
     category_notes = category_relationship_notes(graph)
-    plots, targets, cache = {}, {}, {}
+    plots, targets, cache, plot_labels = {}, {}, {}, {}
     expressions = list(_target_expressions(nodes))
     plot_expressions = [
         entry
@@ -976,11 +1028,21 @@ def describe_relationships(
     ]
     # Keep an established group if another parameter uses its index with incompatible labels.
     group_summaries = _describe_groups(
-        model, graph, (tree for _, _, tree, _ in plot_expressions), max_values > 0, describe_axis
+        model,
+        graph,
+        (tree for _, _, tree, _ in plot_expressions),
+        max_values > 0,
+        describe_axis,
+        publication,
     )
     group_summaries.update(
         _describe_groups(
-            model, graph, (tree for _, _, tree, _ in expressions), max_values > 0, describe_axis
+            model,
+            graph,
+            (tree for _, _, tree, _ in expressions),
+            max_values > 0,
+            describe_axis,
+            publication,
         )
     )
     if overrides is not None and not isinstance(overrides, Mapping):
@@ -1033,7 +1095,14 @@ def describe_relationships(
             else:
                 calculation = _Calculation(tree, graph)
                 grid = _Grid(
-                    calculation, model, graph, settings, max_values > 0, alignment, fixed_arrays
+                    calculation,
+                    model,
+                    graph,
+                    settings,
+                    max_values > 0,
+                    alignment,
+                    fixed_arrays,
+                    publication,
                 )
                 _validate_target(grid, node)
                 limit = min(max_draws, 8 if len(grid.axes) == 2 else 40)
@@ -1055,7 +1124,6 @@ def describe_relationships(
                     group_summaries.get(grid.group_id),
                     grid.group_coordinates,
                     calculation.group_indices[grid.group_id],
-                    describe_axis,
                 ):
                     plot["group_input"] = grid.group_id
                     plot["group_positions"] = [index for index, _ in grid.group_values]
@@ -1074,15 +1142,25 @@ def describe_relationships(
                     )
                 plot_id = f"relationship-{len(plots)}"
                 plots[plot_id] = plot
+                plot_labels[plot_id] = grid.coordinate_labels
                 cache[cache_key] = plot_id, grid
             target["plot"] = plot_id
-            if observed_points and max_values > 0 and node["role"] == "Observed":
+            if node["role"] == "Observed" and (
+                publication.full_rows(node)
+                if publication.selective
+                else observed_points and max_values > 0
+            ):
                 points = _observed_points(grid, model, node, family)
                 if any(point["x"] for point in points):
                     target["observed_points"] = points
                     if family == "Binomial":
                         target["observed_points_label"] = "Observed proportions"
-            if predictive and max_values > 0 and max_draws and node["role"] == "Observed":
+            if (
+                (predictive or publication.selective)
+                and max_values > 0
+                and max_draws
+                and node["role"] == "Observed"
+            ):
                 layers = (
                     {}
                     if grid.fixed_arrays
@@ -1090,6 +1168,8 @@ def describe_relationships(
                 )
                 if layers:
                     target["predictive"] = layers
+        except _Withheld:
+            continue
         except _NonFiniteData as error:
             target["note"] = str(error)
         except _Unavailable as error:
@@ -1101,14 +1181,14 @@ def describe_relationships(
             if isinstance(error, _GroupOnly):
                 group_names = []
                 for group_id, coefficient_ids in sorted(calculation.group_indices.items()):
-                    summary = group_summaries.get(group_id, {})
-                    if "counts" not in summary:
+                    summary = group_summaries.get(group_id)
+                    if summary is None or "counts" not in summary.payload:
                         continue
                     try:
                         labels = _group_labels(graph, coefficient_ids, model.coords)
                     except _Unavailable:
                         continue
-                    if _shares_group_summary(summary, labels, coefficient_ids, describe_axis):
+                    if _shares_group_summary(summary, labels, coefficient_ids):
                         group_names.append(graph[group_id]["name"])
                 if group_names:
                     target["note"] += f" Open {', '.join(group_names)} for observations by group."
@@ -1117,11 +1197,33 @@ def describe_relationships(
                 raise ValueError(f"{key}: {error}") from error
             target["note"] = "Could not evaluate this calculation on a grid."
 
+        if publication.selective:
+            plot = plots.get(target.get("plot"), {})
+            if not (
+                plot.get("sources") or target.get("observed_points") or target.get("predictive")
+            ):
+                continue
         targets.setdefault(node["id"], []).append(target)
+    if publication.selective:
+        visible = {target["plot"] for entries in targets.values() for target in entries}
+        plots = {plot_id: plot for plot_id, plot in plots.items() if plot_id in visible}
     if pending:
         raise ValueError(f"Unknown or unsupported relationship target {next(iter(pending))!r}")
+    for group_id, summary in group_summaries.items():
+        if model.coords.get(summary.dim) is not None:
+            publication.record_relationship_labels(group_id, {summary.dim: len(summary.labels)})
+    for node_id, entries in targets.items():
+        for entry in entries:
+            if dims := plot_labels.get(entry.get("plot")):
+                publication.record_relationship_labels(node_id, dims)
     return (
-        {"plots": plots, "targets": targets, "group_summaries": group_summaries}
+        {
+            "plots": plots,
+            "targets": targets,
+            "group_summaries": {
+                group_id: summary.payload for group_id, summary in group_summaries.items()
+            },
+        }
         if targets or group_summaries
         else {}
     )

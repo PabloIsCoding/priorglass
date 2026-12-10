@@ -68,9 +68,11 @@ def _marked_clock(array, dim):
 
 
 class TimeAxes:
-    def __init__(self, model, nodes, options, include_rows, inference_groups):
+    def __init__(self, model, nodes, options, include_rows, inference_groups, publication):
         self.model = model
         self.include_rows = include_rows
+        self.publication = publication
+        self.published_rows = {node["name"] for node in nodes if publication.full_rows(node)}
         self.constant_data = inference_groups.get("constant_data")
         self.data_dims = {node["name"]: node["dims"] for node in nodes if node["role"] == "Data"}
         self.declarations = self._declarations(options, nodes)
@@ -171,13 +173,39 @@ class TimeAxes:
         )
         clock, settings = declaration or (None, {})
         data = settings.get("data")
+        if self.publication.selective:
+            if data and data not in self.published_rows:
+                return None
+            if not data and not self.publication.allows("coordinate_labels", dim):
+                if not aligned_series or position is None or model_rows is None or size < 2:
+                    return None
+                if not (
+                    declaration
+                    or structural
+                    or (dim or "").lower() in _TIME_NAMES
+                    or (labels is not None and describe_calendar_axis(labels))
+                ):
+                    return None
+                return {
+                    "rows": list(model_rows),
+                    "x": list(range(size)),
+                    "axis": name,
+                    "label": "Position",
+                    "scale": "numeric",
+                }, 2 if declaration else int(declaration is not False)
+            # Solver grids and ancillary saved metadata can contain unnamed arrays.
+            grid = None
         marked = [
             coord
             for coord in _marked_clock(array, name)
-            if self.include_rows or not self._is_data_clock(coord.name)
+            if (
+                coord.name == dim or coord.name in self.published_rows
+                if self.publication.selective
+                else self.include_rows or not self._is_data_clock(coord.name)
+            )
         ]
         metadata = len(marked) == 1
-        if data and not self.include_rows:
+        if data and not (self.include_rows or self.publication.selective):
             return None
         if clock is None:
             clock = grid
@@ -247,7 +275,7 @@ class TimeAxes:
         default_label = str(marked[0].name) if uses_metadata else name
         label = settings.get("label", "Time step" if ordinal else default_label)
         unit = plot.pop("unit", None) or settings.get("unit")
-        if unit is None and uses_metadata and not calendar:
+        if unit is None and uses_metadata and not calendar and not self.publication.selective:
             saved_unit = marked[0].attrs.get("units")
             unit = saved_unit if isinstance(saved_unit, str) else None
         if unit:
@@ -300,11 +328,15 @@ class TimeAxes:
         return {"choices": choices, "default": default, "explicit": best == 2}
 
     def describe_recorded(self, nodes, describe_axis, masks):
-        if not self.include_rows:
+        if not (self.include_rows or self.publication.selective):
             return
         by_name = {node["name"]: node for node in nodes}
         for node in nodes:
-            if node["role"] not in {"Data", "Observed"} or not node["shape"]:
+            if (
+                node["role"] not in {"Data", "Observed"}
+                or not node["shape"]
+                or (self.publication.selective and node["name"] not in self.published_rows)
+            ):
                 continue
             variable = self.model[node["name"]]
             source, present = node, None
@@ -312,6 +344,8 @@ class TimeAxes:
                 # PyMC registers the compressed observations without dimensions.
                 if not node["dims"] and (reconstruction := masks.get(variable)):
                     combined, _, present = reconstruction
+                    if self.publication.selective and present.size > self.publication.max_values:
+                        continue
                     source = by_name[combined.name]
                 variable = self.model.rvs_to_values[variable]
             if source["id"] not in self.structural and not any(
@@ -337,7 +371,7 @@ class TimeAxes:
                     {
                         "position": position,
                         "name": dim or f"Axis {position + 1}",
-                        **describe_axis(range(size) if labels is None else labels),
+                        **describe_axis(range(size) if labels is None else labels, dim=dim),
                     }
                 )
                 axes.append((labels, range(size)))

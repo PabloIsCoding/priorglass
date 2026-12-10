@@ -14,11 +14,14 @@ import pandas as pd
 import pymc as pm
 import pytest
 import xarray as xr
+from arviz import hdi
 from playwright.sync_api import expect, sync_playwright
 from quickjs import Context
 
 import pymc_visualizer
-from pymc_visualizer import export_html
+from examples.gallery.build import sample
+from examples.gallery.models import radon
+from pymc_visualizer import export_html, preview_export
 from pymc_visualizer._layout import _layout_script
 
 
@@ -2209,4 +2212,136 @@ def test_newly_available_series_open_together_when_switching_sources(tmp_path):
         expect(chart).to_be_hidden()
         view.get_by_role("button", name="Before fitting").click()
         assert chart.evaluate("el => el.data.map(t => t.name)") == ["South"]
+        browser.close()
+
+
+def test_offline_radon_selective_publication(tmp_path):
+    model, observed = radon()
+    idata = sample(model, "radon")
+    selection = {
+        "posterior": ["alpha"],
+        "summaries": ["y_like"],
+        "coordinate_labels": ["county"],
+    }
+    default = export_html(model, tmp_path / "default.html", idata=idata)
+    structure = export_html(model, tmp_path / "structure.html", idata=idata, publish={})
+    selected = export_html(model, tmp_path / "selected.html", idata=idata, publish=selection)
+    manifest = preview_export(model, idata=idata, publish=selection)
+    assert manifest["html_bytes"] == selected.stat().st_size
+    samples = idata.posterior["alpha"].values.reshape(-1, 4)
+    labels = list(model.coords["county"])
+    bounds = np.column_stack([hdi(series, prob=0.94) for series in samples.T]).T
+    edges = np.linspace(observed.min(), observed.max(), 11)
+    expected_counts, _ = np.histogram(observed, bins=edges)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        for path in (default, selected):
+            page.goto(path.as_uri())
+            views = page.get_by_role("group", name="Model view")
+            expect(views.get_by_role("button", name="After fitting")).to_have_attribute(
+                "aria-pressed", "true"
+            )
+            alpha = open_variable(page, "alpha")
+            forest = alpha.locator(".forest-plot")
+            expect(forest.locator(".point")).to_have_count(4)
+            assert forest.evaluate("el => el.layout.yaxis.ticktext") == labels
+            np.testing.assert_allclose(
+                forest.evaluate("el => el.data[1].x"), np.median(samples, axis=0)
+            )
+            intervals = forest.evaluate("el => el.data[0].x.filter(x => x != null)")
+            np.testing.assert_allclose(np.reshape(intervals, (4, 2)), bounds)
+            county = alpha.get_by_role("combobox", name="county")
+            county.select_option(label=labels[2])
+            np.testing.assert_array_equal(
+                alpha.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x"), samples[:, 2]
+            )
+            expect(alpha.get_by_role("combobox", name="Draw source")).to_have_count(
+                int(path == default)
+            )
+            likelihood = open_variable(page, "y_like")
+            histogram = likelihood.locator("section", has_text="Observed data").locator(".plot")
+            np.testing.assert_array_equal(histogram.evaluate("el => el.data[0].y"), expected_counts)
+            assert "96" in likelihood.locator("dt", has_text=re.compile("^Count$")).evaluate(
+                "el => el.nextElementSibling.textContent"
+            )
+            if path == selected:
+                expect(likelihood.get_by_text("Open relationship plot")).to_have_count(0)
+                expect(likelihood.get_by_text("Observed values", exact=False)).to_have_count(0)
+                county_idx = open_variable(page, "county_idx")
+                expect(county_idx.get_by_text("Observations by group")).to_have_count(0)
+                beta = open_variable(page, "beta")
+                expect(beta.get_by_text("Posterior draws", exact=True)).to_have_count(0)
+
+        page.goto(structure.as_uri())
+        expect(page.get_by_role("button", name="After fitting")).to_have_count(0)
+        expect(open_variable(page, "alpha").get_by_role("combobox", name="county")).to_have_count(0)
+        likelihood = open_variable(page, "y_like")
+        expect(likelihood.get_by_text("Summary statistics")).to_have_count(0)
+        expect(likelihood.get_by_text("Model distribution", exact=True)).to_be_visible()
+        browser.close()
+
+
+def test_offline_publication_positional_time_and_withheld_relationship(tmp_path):
+    dates = ["2041-07-12", "2044-08-19", "2047-03-16"]
+    with pm.Model(coords={"time": dates}) as model:
+        x = pm.Data("x", [701239.125, 711239.25, 721239.375], dims="time")
+        coefficient = pm.Normal("coefficient")
+        mu = pm.Deterministic("mu", coefficient * x, dims="time")
+        pm.Normal("y", mu, 1, observed=[789123.25, 678912.75, 567891.25], dims="time")
+    idata = az.from_dict(
+        {
+            "posterior": {"mu": np.array([[[1, 2, 3]]]), "coefficient": np.array([[713213.625]])},
+            "posterior_predictive": {"y": np.array([[[12345.25, 23456.75, 34567.125]]])},
+            "constant_data": {"x": x.get_value()},
+        },
+        coords={"time": dates},
+        dims={name: ["time"] for name in ("mu", "x", "y")},
+    )
+    idata["posterior"] = idata.posterior.dataset.isel(time=[2, 0, 1])
+    path = export_html(
+        model,
+        tmp_path / "selective_time.html",
+        idata=idata,
+        publish={"posterior": ["mu"], "posterior_predictive": ["y"]},
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(path.as_uri())
+        mu = open_variable(page, "mu")
+        expect(mu.get_by_text("Open relationship plot")).to_have_count(0)
+        time = mu.locator(".time-path-plot")
+        expect(time.locator(".scatterlayer")).to_be_visible()
+        assert time.evaluate("el => el.data[0].x") == [0, 1, 2]
+        assert time.evaluate("el => el.data[0].y") == [1, 2, 3]
+        mu.get_by_text("At one coordinate", exact=True).click()
+        selector = mu.get_by_role("combobox", name="time")
+        assert set(selector.locator("option").all_text_contents()) == {"0", "1", "2"}
+        selector.select_option(label="2")
+        assert mu.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x") == [3]
+        mu.get_by_text("Plain text", exact=True).click()
+        expect(mu.get_by_text("mu = coefficient * x", exact=True)).to_be_visible()
+        expect(open_variable(page, "y").get_by_text("Predictive outcomes")).to_have_count(0)
+        serialized = page.locator("#model-data").text_content()
+        for private in [*dates, "701239.125", "713213.625", "12345.25", "789123.25"]:
+            assert private not in serialized
+
+        released = export_html(
+            model,
+            tmp_path / "selective_locations.html",
+            idata=idata,
+            publish={"rows": ["x"], "posterior_predictive": ["y"]},
+        )
+        page.goto(released.as_uri())
+        likelihood = open_variable(page, "y")
+        likelihood.get_by_text("Open relationship plot", exact=True).click()
+        overlay = likelihood.get_by_role("combobox", name="Predictive outcomes")
+        overlay.select_option(label="Posterior predictive")
+        plot = likelihood.locator(".relationship-plot")
+        assert plot.evaluate("el => el.data[0].x") == [701239.125, 711239.25, 721239.375]
+        assert plot.evaluate("el => el.data[0].y") == [12345.25, 23456.75, 34567.125]
+        expect(likelihood.get_by_role("combobox", name="Function source")).to_have_count(0)
+        expect(likelihood.get_by_role("combobox", name="Observed points")).to_have_count(0)
         browser.close()

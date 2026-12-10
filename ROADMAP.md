@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–22 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
+Milestones 1–23 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
 
 ## Project history
 
@@ -29,6 +29,7 @@ Milestones 1–22 are complete. The [offline gallery](README.md#offline-model-ga
 | Predator–prey prior plots | The exporter now handles the lower bound of a truncated Normal when choosing a plotting range. All six predator–prey parameter priors can be inspected before sampling. |
 | [21 · Missing gallery details](#21-restore-missing-details-in-the-gallery) | The coal report shows both switchpoint bounds and how it restores missing counts. Named distribution parameters, café visit counts and a fitted trolley slice expose values already present in the models and draws. The inspectors explain where to find grouped and categorical results. |
 | [22 · PyMC 6 migration](#22-migrate-the-exporter-to-pymc-6) | Modelers can export a PyMC 6.4 model before sampling or pass its sampled `xarray.DataTree` to the same API. All 22 rebuilt reports preserve the graph, model distributions, formulas and data summaries used to explain the model offline. |
+| [23 · Selective sharing](#23-choose-what-goes-into-a-shared-report) | Authors can choose which draws, summaries, recorded values, predictive overlays and coordinate labels to share, then preview the contents and exact file size. The radon example shares county intervals and an observed histogram while keeping individual household readings out of the file. |
 
 ## 1. Export one model end to end
 
@@ -415,3 +416,41 @@ Install the visualizer in a current PyMC 6 environment, export an unsampled mode
 - Use a small labeled model to check the model-only export and a fitted export with actual PyMC sampling results. Verify coordinate-specific plotted values against the returned `xarray.DataTree`, including prior and posterior predictive results where offered. Preserve the existing 94% highest-density intervals, joint draws and source labels.
 - Run the README checks and rebuild all sixteen tutorial reports and six feature reports from the installed wheel. Retain the existing numerical and offline browser checks, including rate/scale conventions, imputation, time and coordinate ordering. Use known inputs and draws as the reference when sampler results differ between versions.
 - Hand off the rebuilt gallery index and the radon report. In offline Chromium, inspect `alpha` by county and the mean relationship and posterior predictive intervals on `y_like`.
+
+## 23. Choose what goes into a shared report
+
+**Completed.** The [selective radon report](reports/review/23/radon-selective.html) retains all eight nodes. Open `alpha` for posterior draws and intervals by county, then `y_like` for the histogram of 96 readings. The 2,000-coordinate check measured 2,152,895 bytes with both parameters and 1,891,885 bytes with the scalar alone. The preview matched both file sizes, and the scalar draws were identical.
+
+A radon analyst wants a colleague to compare county intercepts and see the overall distribution of observed radon. The colleague needs the county names, the fitted `alpha` values and an observed histogram. Individual household readings and draws for every other parameter would add detail the analyst has chosen to omit. Let the analyst preview the contents and size, then send one HTML file with exactly those selections.
+
+### Author workflow
+
+Add an optional `publish` mapping to `export_html`. Use exact PyMC names, including model prefixes, for variables and dimension names for coordinate labels. The radon handoff would use this selection.
+
+```python
+publish = {
+    "posterior": ["alpha"],
+    "summaries": ["y_like"],
+    "coordinate_labels": ["county"],
+}
+contents = preview_export(model, idata=idata, publish=publish)
+path = export_html(model, "radon-review.html", idata=idata, publish=publish)
+```
+
+- With a `publish` mapping, each omitted selection starts empty. Support separate allowlists for `prior` and `posterior` draws, `summaries` for data and observed variables, `rows` for individual data and observed values, `prior_predictive` and `posterior_predictive` for existing predictive overlays, and `coordinate_labels` for dimensions. Model-specified prior curves are distinct from supplied prior draws.
+- An empty mapping publishes the graph with node names, roles, dimensions and lengths, symbolic formulas and model-specified distributions. Document that names, scalar constants written into formulas, and explicitly selected aggregates can themselves reveal information. Refer to a withheld data input by name in a formula. Suppress literal observation or predictor arrays, data-derived ranges and numerical prior curves that would expose a withheld input.
+- Existing calls without `publish` retain their behavior and `export_html` returns the path. In selective mode the allowlists opt into their respective layers directly. `max_draws` and `max_values` still bound the export, including their zero settings. Reject a legacy blanket opt-in (`include_observed_points=True` or `include_predictive=True`) combined with `publish`, with a message naming the replacement keys. Reject unknown names, keys and ineligible variable roles before writing to the destination.
+- `preview_export` accepts the same content options and writes no file. Show what will actually be embedded per variable and source, including summaries, row counts, retained draw counts per coordinate, labeled dimensions, and total standalone HTML bytes including browser assets. Distinguish requested layers that could not be produced. Derive the inventory from the same filtered content as the file, so an author can trust it before sharing.
+
+### What the recipient can inspect
+
+Apply the selection during Python export. Account for values copied into graph previews, forest intervals, category tables, time paths and clocks, measurement comparisons, relationship grids and predictive overlays. A derived layer needs permission for each source it represents. A summary permits an aggregate histogram but does not permit a time plot of individual readings. A fitted relationship that reconstructs its mean from a withheld coefficient must omit that curve. An explicitly selected saved deterministic can still show its own draws. Predictive intervals located at recorded predictor rows need permission for those predictor locations as well as for the predictive outcome.
+
+For dimensions whose labels are withheld, use consistent positional labels across allowed views after matching the original coordinates in Python. Omit a linked view if the match is ambiguous. Withhold original labels from serialized keys, tooltips, plain text, and calendar axes as well as selectors. Offer only fitting views and controls that have content. Keep omitted nodes in the dependency graph so the recipient can still follow the model.
+
+### Acceptance and handoff
+
+1. Export the same labeled hierarchical model three ways: ordinary defaults, `publish={}`, and the radon selection above. In installed-wheel offline Chromium, verify the county forest, coordinate-specific posterior draws, and observed histogram against the inputs. Verify the structure-only report opens before fitting and the selective report offers only its published results.
+2. Use synthetic distinctive labels, readings and draws; inspect the serialized report and the rendered views. Check both direct fields and copied layers, including a withheld coefficient used in a relationship, a time coordinate, and predictor locations used for a predictive overlay. Exercise permuted draw coordinates, a model-only export, and global zero limits. An invalid selection must leave an existing destination intact.
+3. Use a fitted parameter with 2,000 coordinates beside a selected scalar. Preview and export with and without that parameter's draws. Verify the inventory against the payload and the file's byte count, confirm the scalar retains the same draws, and record the two file sizes. The omitted sample matrix must contribute zero entries to the selective file.
+4. Run the README checks, add the selective-export example to the README, and hand off the default and selective radon files under `reports/review/23/` with `alpha` and `y_like` as the nodes to open.

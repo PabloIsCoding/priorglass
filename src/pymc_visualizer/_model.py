@@ -1,7 +1,6 @@
 """Extract report data without evaluating random variables."""
 
 import math
-import operator
 import statistics
 
 import numpy as np
@@ -17,7 +16,7 @@ from pymc.distributions.transforms import Ordered
 from pytensor.compile.ops import ViewOp
 from pytensor.graph import ancestors
 from pytensor.raise_op import Assert
-from pytensor.scalar.basic import Cast, Identity, ScalarConstant, Second, Sub
+from pytensor.scalar.basic import Cast, Identity, ScalarConstant, ScalarInnerGraphOp, Second, Sub
 from pytensor.tensor.basic import AllocEmpty, Join, MakeVector
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
 from pytensor.tensor.random import basic as random_ops
@@ -55,6 +54,32 @@ _PARAMETER_NAMES = {
     random_ops.StudentTRV: ("nu", "mu", "sigma"),
     random_ops.UniformRV: ("lower", "upper"),
 }
+_PUBLIC_RV_MODULES = {
+    random_ops.__name__,
+    "pymc.distributions.continuous",
+    "pymc.distributions.discrete",
+    "pymc.distributions.distribution",
+}
+
+
+def _public_probability_parameters(op, params):
+    """Evaluate only standard distributions with a graph of scalar model constants."""
+    if type(op).__module__ not in _PUBLIC_RV_MODULES:
+        return False
+    for arg in ancestors(params):
+        if isinstance(arg, TensorConstant | ScalarConstant) and arg.ndim == 0:
+            continue
+        if arg.owner is None:
+            return False
+        parameter_op = arg.owner.op
+        if type(parameter_op) is DimShuffle or (
+            type(parameter_op) is Elemwise
+            and type(parameter_op.scalar_op).__module__ == "pytensor.scalar.basic"
+            and not isinstance(parameter_op.scalar_op, ScalarInnerGraphOp)
+        ):
+            continue
+        return False
+    return True
 
 
 def _equation_parameters(op, raw_params, refs, shape):
@@ -154,7 +179,7 @@ def _mvnormal_parameters(op, params, refs):
     return params
 
 
-def _describe_component(label, var, refs, names):
+def _describe_component(label, var, refs, names, constants):
     node = var.owner
     family = type(node.op).__name__.removesuffix("RV")
     if (raw_params := _dist_params(node)) is None:
@@ -173,7 +198,7 @@ def _describe_component(label, var, refs, names):
         shape = shape[1:]
     params = _equation_parameters(node.op, raw_params, refs, shape)
     params = _mvnormal_parameters(node.op, params, refs)
-    parameters = _describe_parameters(node.op, params, refs, names, None, nested=True)
+    parameters = _describe_parameters(node.op, params, refs, names, constants, nested=True)
     return _distribution_component(label, family, parameters)
 
 
@@ -211,7 +236,7 @@ def _walk_step_count(steps, refs):
     return steps
 
 
-def _walk_length(steps, length, refs, names):
+def _walk_length(steps, length, refs, names, constants):
     term = _walk_step_count(steps, refs)
 
     offset = 1
@@ -232,7 +257,7 @@ def _walk_length(steps, length, refs, names):
             term, offset = size, 0
     tree = None
     if length is None or any(var in refs for var in ancestors([term])):
-        tree, _ = inspect_expression(term, refs)
+        tree, _ = inspect_expression(term, refs, constants)
         if tree is not None and offset:
             tree = {"op": "add", "args": [tree, {"op": "literal", "text": "1"}]}
     if tree is None and length is not None:
@@ -242,15 +267,15 @@ def _walk_length(steps, length, refs, names):
     return {"name": "Length", "expression": expression_text(tree, names), "tree": tree}
 
 
-def _walk_distribution(var, shape, refs, names):
+def _walk_distribution(var, shape, refs, names, constants):
     node = var.owner
     initial, increment, steps = node.inputs
     # Time precedes any component support axes, such as a multivariate event axis.
     axis = var.ndim - node.op.ndim_supp
-    length_parameter = _walk_length(steps, shape[axis], refs, names)
+    length_parameter = _walk_length(steps, shape[axis], refs, names, constants)
     parameters = [
-        _describe_component("Initial value", initial, refs, names),
-        _describe_component("Increment", increment, refs, names),
+        _describe_component("Initial value", initial, refs, names, constants),
+        _describe_component("Increment", increment, refs, names, constants),
         length_parameter,
     ]
     return {"family": "RandomWalk", "parameters": parameters}
@@ -403,7 +428,7 @@ def _distribution(
             "family": "LKJCholeskyCov",
             "parameters": [
                 *_named_parameters(("n", "eta"), (n, eta), refs, names, constants),
-                _describe_component("sd_dist", sd, refs, names),
+                _describe_component("sd_dist", sd, refs, names, constants),
             ],
             "explanation": (
                 "The LKJ prior governs the correlation matrix. The scale distribution governs "
@@ -416,6 +441,8 @@ def _distribution(
         _, lower, upper = raw_params
         # A density-only chart would plot the probability at finite bounds on the wrong scale.
         root = root and _literal_equals(lower, -np.inf) and _literal_equals(upper, np.inf)
+    if root and not constants.visible:
+        root = _public_probability_parameters(op, raw_params)
     chart = (
         model_chart(
             var, [without_padding(arg, refs) for arg in raw_params], dims, coords, describe_axis
@@ -431,7 +458,7 @@ def _distribution(
     params = _equation_parameters(op, raw_params, refs, shape)
     params = _mvnormal_parameters(op, params, refs)
     if observed and type(op) is random_ops.MvNormalRV:
-        if covariance := marginal_matern52(*params, refs):
+        if covariance := marginal_matern52(*params, refs, constants):
             return {
                 "family": family,
                 "parameters": [
@@ -559,10 +586,16 @@ def imputation_masks(model):
     return masks
 
 
-def _censoring_counts(values, bounds):
+def _censoring_counts(values, bounds, *, publication, names):
     counts = {}
     for label, bound in zip(("lower", "upper"), bounds, strict=True):
         limit = stored_array(bound)
+        if publication.selective:
+            if bound in names:
+                if limit is None or not publication.permits_rows(names[bound], limit.size):
+                    continue
+            elif not isinstance(bound, TensorConstant) or bound.ndim != 0:
+                continue
         if limit is None or not np.isfinite(limit).any():
             continue
         try:
@@ -581,14 +614,14 @@ def _category_totals(values, dims, coords, describe_axis):
     totals = (
         np.where(np.isfinite(values), values, 0).reshape(-1, len(labels)).sum(axis=0, dtype=object)
     )
-    return {"name": dim, "labels": describe_axis(labels)["labels"], "counts": totals.tolist()}
+    return {
+        "name": dim,
+        "labels": describe_axis(labels, dim=dim)["labels"],
+        "counts": totals.tolist(),
+    }
 
 
-def describe_model(model, max_values, constants, describe_axis, masks):
-    max_values = operator.index(max_values)
-    if max_values < 0:
-        raise ValueError("max_values must be nonnegative")
-
+def describe_model(model, max_values, constants, describe_axis, masks, publication):
     variables = model.named_vars
     names = {var: name for name, var in variables.items()}
     named_variables = frozenset(names)
@@ -635,13 +668,15 @@ def describe_model(model, max_values, constants, describe_axis, masks):
         shape, summary = None, None
         if role in {"Observed", "Data"} and (values := data_array(data_var)) is not None:
             shape = values.shape
-            if max_values > 0:
+            if max_values > 0 and publication.allows("summaries", name):
                 summary = _numeric_summary(values)
                 if summary is not None and role == "Observed":
                     op = var.owner.op
                     if type(op) is CensoredRV:
                         _, *bounds = var.owner.inputs
-                        if counts := _censoring_counts(values, bounds):
+                        if counts := _censoring_counts(
+                            values, bounds, publication=publication, names=names
+                        ):
                             summary["censoring"] = counts
                     if isinstance(op, random_ops.MultinomialRV | DirichletMultinomialRV):
                         if totals := _category_totals(values, dims, model.coords, describe_axis):
@@ -680,7 +715,7 @@ def describe_model(model, max_values, constants, describe_axis, masks):
         if role in {"Free", "Observed"}:
             transform = model.rvs_to_transforms.get(var)
             if var.owner and isinstance(var.owner.op, RandomWalkRV):
-                distribution = _walk_distribution(var, shape, refs, names_by_id)
+                distribution = _walk_distribution(var, shape, refs, names_by_id, constants)
             else:
                 distribution, chart = _distribution(
                     var,

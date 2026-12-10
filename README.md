@@ -67,6 +67,51 @@ The example below writes `reports/gallery/features/fitted_regression.html`. Open
 uv run python examples/fitted_regression.py
 ```
 
+### Choose what to share
+
+Use `publish` to choose which results a recipient can inspect in the offline HTML.
+For the gallery's fitted radon model, publish the county intercepts and the
+histogram of observed log-radon.
+
+```python
+from pymc_visualizer import export_html, preview_export
+
+publish = {
+    "posterior": ["alpha"],
+    "summaries": ["y_like"],
+    "coordinate_labels": ["county"],
+}
+contents = preview_export(model, idata=idata, publish=publish)
+print(contents["html_bytes"], contents["variables"]["alpha"])
+export_html(model, "radon-review.html", idata=idata, publish=publish)
+```
+
+Open `alpha` for the county forest and posterior histograms. Open `y_like` for
+the observed histogram and statistics. The report still includes the whole
+dependency graph. `preview_export` accepts the same content options as
+`export_html`. It returns an inventory of what was embedded, requested layers
+that were unavailable, and the total size in bytes including browser assets.
+
+Use exact PyMC names, including model prefixes, for the `prior` and `posterior`
+draws, `summaries` and `rows` for data and observed values, and
+`prior_predictive` and `posterior_predictive` for predictive overlays. The latter
+also need `rows` permission for the predictors at which outcomes are plotted.
+`coordinate_labels` takes model dimension names. The report uses positions for
+other coordinates and omits linked views whose positions cannot be aligned.
+
+With a `publish` mapping, every omitted list starts empty. Use `publish={}` to
+share model structure and probability curves for priors defined by scalar model
+constants. Review variable and dimension names, scalar
+constants in formulas, and selected aggregates before sharing. They can reveal
+information. For the existing export behavior, leave out `publish`.
+
+`max_draws` still limits draws. In a selective report, `max_values` limits the
+number of recorded entries published per variable, in array order. A derived
+view that needs a complete recorded array requires the array to fit that limit.
+Selected summaries use all finite values. Zero disables the corresponding
+results. Use the allowlists in place of `include_observed_points=True` and
+`include_predictive=True` when sharing selectively.
+
 ### Time series
 
 The inspector opens on **Over time** when it can identify a single time axis. It recognizes dates, durations, solver time grids, random-walk steps, and numeric coordinates on declared dimensions such as `time`, `year`, and `elapsed_time`. Use **Plot over…** to choose a coordinate when the report has multiple plausible axes or a numeric coordinate with a neutral name. Use **At one coordinate** to see a draw histogram or compare prior and posterior distributions.

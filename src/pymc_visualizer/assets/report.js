@@ -269,7 +269,12 @@ function showDraws(node, groups, highlightCoordinate, selection, syncPrior, pare
   const source = sources.length > 1
     ? drawSelector(panel, "Draw source", sources.map(key => titles[key]))
     : null;
-  const canCompare = Boolean(groups.posterior && (node.chart || groups.prior));
+  const canCompare = groups.posterior && (
+    (node.chart && (!model.selective || !node.chart.axes ||
+      canCompareDrawAxes(node.chart.axes, groups.posterior.axes, false))) ||
+    (groups.prior && (!model.selective ||
+      canCompareDrawAxes(groups.prior.axes, groups.posterior.axes, true)))
+  );
   let compare;
   if (canCompare) {
     const label = append(panel, "label");
@@ -410,6 +415,35 @@ function showDataSummary(node, parent) {
     }
   }
   return plot;
+}
+
+function showPublishedDetails(node, controls) {
+  if (node.recorded_values) {
+    const { values, total } = node.recorded_values;
+    const label = node.role === "Observed" ? "Observed values" : "Data values";
+    const panel = plotDisclosure(label + " · " + values.length + " of " + total, controls, "rows");
+    if (panel.open) showValues();
+    panel.addEventListener("toggle", () => {
+      if (panel.open) showValues();
+    });
+    function showValues() {
+      if (panel.querySelector("dl")) return;
+      description(panel, values.map((value, index) => [String(index), value == null ? "—" : String(value)]));
+    }
+  }
+
+  const dimensions = [...new Set(node.dims)].filter(dim => Object.hasOwn(model.coordinate_labels, dim));
+  if (dimensions.length) {
+    const panel = plotDisclosure("Coordinate labels", controls, "publishedLabels");
+    if (panel.open) showLabels();
+    panel.addEventListener("toggle", () => {
+      if (panel.open) showLabels();
+    });
+    function showLabels() {
+      if (panel.querySelector("dl")) return;
+      description(panel, dimensions.map(dim => [dim, model.coordinate_labels[dim].labels.join(", ")]));
+    }
+  }
 }
 
 function retainedDrawInput(controls, retained, state) {
@@ -669,6 +703,7 @@ function showNode(node, trigger, switching = false) {
   if (ownGroup?.counts) showGroupCounts(node.id, ownGroup);
   if (node.measurements) showMeasurements(node, before, controls.measurements ??= {});
   const dataPlot = !ownGroup?.counts && (node.role === "Observed" || node.role === "Data")
+    && (!model.selective || node.summary)
     ? showDataSummary(node, timePlot?.hasPlot
       ? plotDisclosure("All values", controls, "allValues") : details) : null;
   description(details, [
@@ -677,6 +712,7 @@ function showNode(node, trigger, switching = false) {
       ? node.shape.map(size => size ?? "?").join(" × ") : "Scalar"],
     ...(node.dims.length ? [["Dimensions", node.dims.map(dim => dim ?? "—").join(", ")]] : []),
   ]);
+  if (model.selective) showPublishedDetails(node, controls);
   const parents = model.edges.filter(edge => edge.target === node.id);
   if (node.distribution) showDistribution(node, parents);
   if (node.role === "Deterministic" || node.role === "Potential") showFormula(node);

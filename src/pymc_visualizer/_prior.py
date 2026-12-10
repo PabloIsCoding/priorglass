@@ -171,7 +171,7 @@ def model_chart(var, params, dims, coords, describe_axis):
                 {
                     "position": axis,
                     "name": dim or f"Axis {axis + 1}",
-                    **describe_axis(labels),
+                    **describe_axis(labels, dim=dim),
                 }
             )
         return {"axes": axes, "curves": curves, "indices": indices}

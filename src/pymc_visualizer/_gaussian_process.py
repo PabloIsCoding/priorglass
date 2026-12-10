@@ -36,7 +36,7 @@ def _call(op, *args):
     return {"op": op, "args": list(args)}
 
 
-def marginal_matern52(mean, covariance, refs):
+def marginal_matern52(mean, covariance, refs, constants=None):
     """Recognize PyMC's one-input, zero-mean Matérn 5/2 with scalar white noise."""
     total = _operands(covariance, Add, refs)
     if len(total) != 2:
@@ -106,7 +106,7 @@ def marginal_matern52(mean, covariance, refs):
                     width = x.type.shape[1] if data is None else data.shape[1]
                     active = x if width == 1 else x[:, :1]
                     values = (x, active, ell, eta, sigma, exponent, jitter)
-                    trees = [inspect_expression(value, refs)[0] for value in values]
+                    trees = [inspect_expression(value, refs, constants)[0] for value in values]
                     if all(tree is not None for tree in trees):
                         predictor, active, ell, eta, sigma, two, jitter = trees
                         return _call(

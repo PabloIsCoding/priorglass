@@ -412,6 +412,27 @@ function matchingCoordinateRow(targetAxes, sourceAxes, indices, savedSources = f
   return row;
 }
 
+function canCompareDrawAxes(target, source, savedSources) {
+  if (target.length !== source.length) return false;
+  const matches = matchingAxes(target, source, savedSources);
+  return target.every((axis, i) => {
+    if (matches[i] < 0) return false;
+    const other = source[matches[i]];
+    const savedLabels = axis.saved_coordinates || other.saved_coordinates ||
+      (savedSources && (axis.position == null || axis.position !== other.position));
+    if (savedLabels && (!savedSources || axis.name !== other.name)) return false;
+    const unique = values => {
+      const counts = new Map();
+      for (const key of values ?? []) counts.set(key, (counts.get(key) ?? 0) + 1);
+      return counts;
+    };
+    const seen = unique(coordinateKeys(other, savedLabels));
+    return [...unique(coordinateKeys(axis, savedLabels))].some(
+      ([key, count]) => key != null && count === 1 && seen.get(key) === 1,
+    );
+  });
+}
+
 function matchingPrior(chart, axes, indices) {
   if (!chart?.axes) return chart;
   const row = matchingCoordinateRow(chart.axes, axes, indices);

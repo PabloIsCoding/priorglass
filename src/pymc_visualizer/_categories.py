@@ -13,7 +13,9 @@ def _has_probability_vector(values, category_count):
     return False
 
 
-def describe_categories(model, nodes, draws, inference_groups, alignment, describe_axis):
+def describe_categories(
+    model, nodes, draws, inference_groups, alignment, describe_axis, publication
+):
     by_id = {node["id"]: node for node in nodes}
     for node in nodes:
         distribution = node["distribution"]
@@ -47,7 +49,7 @@ def describe_categories(model, nodes, draws, inference_groups, alignment, descri
         axes = []
         for dim, length in zip(dims, shape, strict=True):
             coords = model.coords.get(dim)
-            labels = describe_axis(range(length) if coords is None else coords)["labels"]
+            labels = describe_axis(range(length) if coords is None else coords, dim=dim)["labels"]
             axes.append({"name": dim, "labels": labels})
         if any(len(axis["labels"]) != length for axis, length in zip(axes, shape, strict=True)):
             continue
@@ -60,7 +62,8 @@ def describe_categories(model, nodes, draws, inference_groups, alignment, descri
                 _has_probability_vector(samples["values"], shape[-1])
             ):
                 sources[group] = [saved_axes[dim].model_rows for dim in dims]
-        node["categories"] = {"variable": source_id, "axes": axes, "sources": sources}
+        if sources or publication.allows("coordinate_labels", dims[-1]):
+            node["categories"] = {"variable": source_id, "axes": axes, "sources": sources}
 
 
 def _cumulative_probabilities(tree, graph, rank):

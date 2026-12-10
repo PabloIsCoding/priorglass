@@ -200,6 +200,12 @@ def _packed_cholesky(op, inputs):
     return None
 
 
+class ExpressionArrays(dict):
+    def __init__(self, visible=True):
+        super().__init__()
+        self.visible = visible
+
+
 def _expression(var, refs, budget, constants):
     if not budget:
         raise ValueError("Expression is too large")
@@ -213,10 +219,12 @@ def _expression(var, refs, budget, constants):
             return _literal(str(var.data.item()))
         tree = (
             _literal(f"array({var.data.tolist()!r})")
-            if var.data.size <= 8 and all(length <= 8 for length in var.data.shape)
+            if (constants is None or constants.visible)
+            and var.data.size <= 8
+            and all(length <= 8 for length in var.data.shape)
             else {"op": "array_shape", "shape": list(var.data.shape)}
         )
-        if constants is not None:
+        if constants is not None and constants.visible:
             # Keep the leaf alive for as long as its array can be looked up by identity.
             constants[id(tree)] = (tree, var.data)
         return tree
@@ -333,7 +341,9 @@ def _expression(var, refs, budget, constants):
 
 
 def inspect_expression(var, refs, constants=None):
-    pending = {} if constants is not None else None
+    pending = (
+        ExpressionArrays(getattr(constants, "visible", True)) if constants is not None else None
+    )
     try:
         tree = _expression(var, refs, [None] * 100, pending)
     except ValueError as error:

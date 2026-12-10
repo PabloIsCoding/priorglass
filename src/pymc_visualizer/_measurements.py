@@ -6,7 +6,7 @@ from ._time import numeric_values
 
 
 def describe_measurements(
-    model, nodes, draws, inference_groups, alignment, constants, describe_axis
+    model, nodes, draws, inference_groups, alignment, constants, describe_axis, publication
 ):
     by_id = {node["id"]: node for node in nodes}
     for node in nodes:
@@ -16,6 +16,7 @@ def describe_measurements(
             or not distribution
             or distribution["family"] != "Normal"
             or len(node["dims"]) != 1
+            or (publication.selective and not publication.full_rows(node))
         ):
             continue
         (dim,) = node["dims"]
@@ -36,7 +37,11 @@ def describe_measurements(
         if scale.get("op") == "ref":
             fixed = by_id[scale["id"]]
             # Unlabeled data follow the likelihood's positional order.
-            if fixed["role"] != "Data" or fixed["dims"] not in ([], [None], [dim]):
+            if (
+                fixed["role"] != "Data"
+                or fixed["dims"] not in ([], [None], [dim])
+                or (publication.selective and not publication.full_rows(fixed))
+            ):
                 continue
             errors = data_array(model[fixed["name"]])
         else:
@@ -64,7 +69,7 @@ def describe_measurements(
             ):
                 sources[group] = saved.model_rows
         node["measurements"] = {
-            "axis": {"name": dim, **describe_axis(labels)},
+            "axis": {"name": dim, **describe_axis(labels, dim=dim)},
             "latent": latent["id"],
             "observed": [
                 float(value) if ok else None for value, ok in zip(numeric, valid, strict=True)

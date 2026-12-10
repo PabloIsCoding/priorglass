@@ -1,8 +1,8 @@
 """Build a standalone HTML report from a PyMC model."""
 
 import json
+import operator
 from collections.abc import Mapping
-from functools import partial
 from importlib.resources import files
 from pathlib import Path
 from string import Template
@@ -13,11 +13,12 @@ from xarray import DataTree
 from ._categories import describe_categories
 from ._coordinates import describe_coordinates, describe_model_coordinates
 from ._draws import DrawAlignment, describe_draws, describe_forests
-from ._expressions import coefficient_feature_dims
+from ._expressions import ExpressionArrays, coefficient_feature_dims
 from ._layout import describe_layout
 from ._measurements import describe_measurements
 from ._model import describe_model, imputation_masks
 from ._previews import describe_previews
+from ._publication import Publication, export_inventory
 from ._relationships import describe_relationships
 from ._time import TimeAxes
 from ._views import describe_switch_views
@@ -55,6 +56,7 @@ def export_html(
     include_predictive: bool = False,
     include_observed_points: bool = False,
     time_axes: Mapping | None = None,
+    publish: Mapping | None = None,
 ) -> Path:
     """Write an offline report and return its path.
 
@@ -71,25 +73,104 @@ def export_html(
     `time_axes` maps model dimensions to time-axis settings (`label`, `unit`,
     and an optional `data` clock) or False to disable automatic selection.
     Plotting recorded rows or using a data clock requires `include_observed_points`.
-    Existing files at `path` are overwritten.
+    Pass `publish` to allowlist named variables and dimensions for shared reports.
+    An empty mapping publishes model structure only. Existing files are overwritten.
     """
+    report, _, _ = _build_report(
+        model,
+        max_values,
+        idata,
+        max_draws,
+        relationships,
+        include_predictive,
+        include_observed_points,
+        time_axes,
+        publish,
+    )
+    output = Path(path)
+    output.write_bytes(report)
+    return output
+
+
+def preview_export(
+    model: Model,
+    *,
+    max_values: int = 50,
+    idata: DataTree | None = None,
+    max_draws: int = 500,
+    relationships: Mapping | None = None,
+    include_predictive: bool = False,
+    include_observed_points: bool = False,
+    time_axes: Mapping | None = None,
+    publish: Mapping | None = None,
+) -> dict:
+    """Return embedded content and UTF-8 HTML size without writing a report."""
+    report, description, publication = _build_report(
+        model,
+        max_values,
+        idata,
+        max_draws,
+        relationships,
+        include_predictive,
+        include_observed_points,
+        time_axes,
+        publish,
+    )
+    return export_inventory(description, len(report), publication, model.coords)
+
+
+def _build_report(
+    model,
+    max_values,
+    idata,
+    max_draws,
+    relationships,
+    include_predictive,
+    include_observed_points,
+    time_axes,
+    publish,
+):
+    max_values = operator.index(max_values)
+    max_draws = operator.index(max_draws)
+    if max_values < 0:
+        raise ValueError("max_values must be nonnegative")
+    if max_draws < 0:
+        raise ValueError("max_draws must be nonnegative")
+    publication = Publication(
+        model, publish, max_values, include_observed_points, include_predictive
+    )
     if idata is not None and not isinstance(idata, DataTree):
         raise TypeError("idata must be an xarray.DataTree")
     inference_groups = (
         {name: group.dataset for name, group in idata.children.items()} if idata is not None else {}
     )
-    constants = {}
+    inference_groups = publication.inference(inference_groups)
+    constants = ExpressionArrays(visible=not publication.selective)
     object_keys = {}
-    model_axis = partial(describe_model_coordinates, object_keys=object_keys)
-    draw_axis = partial(describe_coordinates, object_keys=object_keys)
+
+    def model_axis(values, *, dim=None):
+        return describe_model_coordinates(publication.labels(values, dim), object_keys)
+
+    def draw_axis(values):
+        return describe_coordinates(values, object_keys)
+
     masks = imputation_masks(model)
-    description = describe_model(model, max_values, constants, model_axis, masks)
+    description = describe_model(model, max_values, constants, model_axis, masks, publication)
+    if publication.selective:
+        description["selective"] = True
+        description["coordinate_labels"] = {
+            dim: model_axis(labels, dim=dim)
+            for dim, labels in model.coords.items()
+            if labels is not None and publication.allows("coordinate_labels", dim)
+        }
+        publication.describe_rows(model, description["nodes"])
     clocks = TimeAxes(
         model,
         description["nodes"],
         time_axes,
         include_observed_points and max_values > 0,
         inference_groups,
+        publication,
     )
     clocks.describe_recorded(description["nodes"], model_axis, masks)
     describe_switch_views(
@@ -100,12 +181,21 @@ def export_html(
     )
     alignment = DrawAlignment(model.coords, feature_dims)
     draws = describe_draws(
-        description["nodes"], inference_groups, max_draws, alignment, draw_axis, clocks
+        description["nodes"], inference_groups, max_draws, alignment, draw_axis, clocks, publication
     )
-    describe_categories(model, description["nodes"], draws, inference_groups, alignment, model_axis)
-    if include_observed_points and max_values > 0:
+    describe_categories(
+        model, description["nodes"], draws, inference_groups, alignment, model_axis, publication
+    )
+    if publication.selective or (include_observed_points and max_values > 0):
         describe_measurements(
-            model, description["nodes"], draws, inference_groups, alignment, constants, model_axis
+            model,
+            description["nodes"],
+            draws,
+            inference_groups,
+            alignment,
+            constants,
+            model_axis,
+            publication,
         )
     if draws:
         description["draws"] = draws
@@ -121,6 +211,7 @@ def export_html(
         constants,
         model_axis,
         alignment,
+        publication,
     )
     describe_forests(
         description["nodes"], draws, inference_groups, functions.get("group_summaries", {})
@@ -159,6 +250,4 @@ def export_html(
         previews=_ASSETS.joinpath("previews.js").read_text(encoding="utf-8"),
         script=_ASSETS.joinpath("report.js").read_text(encoding="utf-8"),
     )
-    output = Path(path)
-    output.write_text(report, encoding="utf-8")
-    return output
+    return report.encode("utf-8"), description, publication
