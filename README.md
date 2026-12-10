@@ -173,6 +173,8 @@ Give a range for each data axis when using `max_values=0`. Set `include_predicti
 
 ### Offline model gallery
 
+To download the gallery from GitHub, open a successful run in [CI](https://github.com/PabloIsCoding/priorglass/actions/workflows/ci.yml). Under **Artifacts**, download **priorglass-gallery**, extract the ZIP, and open `index.html`.
+
 After development setup, build the gallery and open `reports/gallery/index.html`. Choose a tutorial model or a feature example. Each entry describes its data and draws, tells you which node to inspect, and links to the original tutorial where applicable. The builders include all the inputs.
 
 ```sh

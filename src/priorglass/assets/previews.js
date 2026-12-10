@@ -22,7 +22,8 @@ function previewTicks(low, high) {
 }
 
 function previewText(ctx, text, x, y, width) {
-  if (ctx.measureText(text).width > width) {
+  // Allow slight font-dependent overflow to fit before shortening the label.
+  if (ctx.measureText(text).width > width * 1.2) {
     const characters = Array.from(text);
     // Bound the text measurement even for very long expressions and labels.
     characters.length = Math.min(characters.length, 64);
@@ -31,7 +32,7 @@ function previewText(ctx, text, x, y, width) {
     }
     text = characters.join("") + "…";
   }
-  ctx.fillText(text, x, y);
+  ctx.fillText(text, x, y, width);
 }
 
 function previewScale(min, max) {

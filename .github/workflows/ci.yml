@@ -29,3 +29,13 @@ jobs:
           wheel_python=.cache/wheel-venv/bin/python
           uv pip install --offline --python "$wheel_python" --reinstall-package priorglass dist/priorglass-*.whl
           "$wheel_python" -I -m pytest -s tests/offline_report.py tests/gallery_report.py tests/offline_gallery.py
+      - name: Build the offline gallery from the installed wheel
+        run: |
+          source ./env.sh
+          .cache/wheel-venv/bin/python -I examples/gallery/build.py
+      - name: Upload the offline gallery
+        uses: actions/upload-artifact@v7
+        with:
+          name: priorglass-gallery
+          path: reports/gallery/
+          if-no-files-found: error
