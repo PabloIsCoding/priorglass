@@ -26,6 +26,7 @@ Milestones 1–20 are complete. The [offline gallery](README.md#offline-model-ga
 | [18 · External likelihoods and ODE solvers](#18-inspect-models-with-external-likelihoods-and-ode-solvers) | Readers can inspect a black-box likelihood’s observations and trace its inputs to their priors before sampling. In the predator–prey report, they can trace six inputs through the ODE solver to the observation mean and select either species to inspect its supplied trajectories in time order. |
 | [19 · Time on the horizontal axis](#19-put-time-on-the-horizontal-axis) | Reports recognize time coordinates, and authors can declare numeric times such as fractional years to preserve irregular spacing. Small sets of series open together so readers can compare paths, then hide individual series to follow one in detail. |
 | [20 · Offline gallery](#20-organize-the-gallery-and-clean-up-old-reports) | One index links sixteen tutorial models and six feature examples, with a node to open in every report. Numerical checks run in pytest and rebuild metadata stays beside the gallery, so readers can share just the HTML. |
+| Predator–prey prior plots | The exporter now handles the lower bound of a truncated Normal when choosing a plotting range. All six predator–prey parameter priors can be inspected before sampling. |
 
 ## 1. Export one model end to end
 

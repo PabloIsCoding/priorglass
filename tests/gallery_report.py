@@ -7,6 +7,7 @@ import numpy as np
 import pymc as pm
 import pytest
 from arviz import hdi
+from scipy.stats import truncnorm
 
 from examples.gallery import build as gallery_builder
 
@@ -425,10 +426,28 @@ def check_report(key, payload, observations, idata, limit):
             assert nodes[name]["distribution"]["family"] == "Uniform"
             assert nodes[name]["chart"]["kind"] == "density"
     elif key == "lotka-volterra":
+        priors = {
+            "alpha": (0.55, 0.1),
+            "beta": (0.055, 0.01),
+            "gamma": (0.72, 0.1),
+            "delta": (0.035, 0.01),
+            "xto": (20.0, 1.0),
+            "yto": (7.0, 1.0),
+        }
         edge_set(
-            {(name, "trajectory") for name in ("alpha", "beta", "gamma", "delta", "xto", "yto")}
+            {(name, "trajectory") for name in priors}
             | {("trajectory", "Y_obs"), ("sigma", "Y_obs")}
         )
+        for name, (mu, sigma) in priors.items():
+            chart = nodes[name]["chart"]
+            assert chart["kind"] == "density", name
+            expected = truncnorm(-mu / sigma, np.inf, loc=mu, scale=sigma)
+            np.testing.assert_allclose(
+                chart["x"], expected.ppf(np.linspace(0.005, 0.995, 161)), atol=1e-6
+            )
+            np.testing.assert_allclose(chart["y"], expected.pdf(chart["x"]), rtol=2e-6)
+            if idata is not None:
+                draw_histogram(draws(name, "posterior"), idata.posterior[name], limit)
         observed_summary(nodes["Y_obs"], observations)
         trajectory = nodes["trajectory"]
         assert trajectory["dims"] == nodes["Y_obs"]["dims"] == ["time", "species"]

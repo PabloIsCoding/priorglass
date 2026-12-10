@@ -4,6 +4,7 @@ import numpy as np
 import pymc as pm
 import pytensor
 import pytensor.tensor as pt
+from pymc.distributions.continuous import TruncatedNormalRV
 from pymc.distributions.discrete import DiscreteUniformRV
 from pymc.distributions.distribution import DiracDeltaRV, support_point
 from pytensor.graph import ancestors
@@ -32,12 +33,16 @@ def _quantiles(rv, probabilities, discrete):
 
     point = pt.tensor(dtype="float64", shape=(None,) * q.ndim)
     value = pt.floor(point).astype(rv.dtype) if discrete else point
-    logcdf = _compile_probability(pm.logcdf(rv, value), [point])
+    expression = pm.logcdf(rv, value)
+    if isinstance(rv.owner.op, TruncatedNormalRV):
+        _, _, lower, _ = rv.owner.op.dist_params(rv.owner)
+        # PyMC's log-CDF can return NaN at the lower bound. Its limit there is -inf.
+        expression = pt.switch(value <= lower, -np.inf, expression)
+    logcdf = _compile_probability(expression, [point])
     target = np.log(q)
     shape = rv.type.shape
     if None in shape:
-        probe = pt.zeros(q.shape, dtype=rv.dtype)
-        shape = _compile_probability(pm.logcdf(rv, probe))().shape[1:]
+        shape = logcdf(np.zeros(q.shape)).shape[1:]
     hi = np.ones((q.size, *shape))
     lo = -hi
     for _ in range(128):

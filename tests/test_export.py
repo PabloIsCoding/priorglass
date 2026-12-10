@@ -9,6 +9,7 @@ import pytensor.tensor as pt
 import pytest
 import xarray as xr
 from pymc.ode import DifferentialEquation
+from scipy.stats import truncnorm
 
 from pymc_visualizer import export_html
 from pymc_visualizer._expressions import array_constant, inspect_expression
@@ -1232,6 +1233,30 @@ def test_discrete_uniform_prior_includes_both_bounds(tmp_path):
     np.testing.assert_array_equal(year["chart"]["x"], np.arange(1851, 1962))
     np.testing.assert_allclose(year["chart"]["y"], 1 / 111)
     assert singleton["chart"] == {"kind": "mass", "x": [4], "y": [1.0]}
+
+
+def test_truncated_normal_prior_respects_coordinate_bounds(tmp_path):
+    means = [0.55, -2.0, 3.0]
+    sigmas = [0.1, 0.5, 0.125]
+    lower = [0.0, 1.0, -np.inf]
+    upper = [np.inf, 4.0, 2.0]
+    labels = ["lower", "both", "upper"]
+    with pm.Model(coords={"bound": labels}) as model:
+        pm.TruncatedNormal("rate", means, sigmas, lower=lower, upper=upper, dims="bound")
+
+    report = payload(export_html(model, tmp_path / "truncated-normal.html").read_text())
+    assert "draws" not in report
+    (node,) = report["nodes"]
+    chart = node["chart"]
+    assert chart["axes"][0]["labels"] == labels
+    for row, (mu, sigma, lo, hi) in enumerate(zip(means, sigmas, lower, upper, strict=True)):
+        curve = chart["curves"][chart["indices"][row]]
+        assert curve["kind"] == "density"
+        x = np.asarray(curve["x"])
+        assert np.all((lo < x) & (x < hi))
+        expected = truncnorm((lo - mu) / sigma, (hi - mu) / sigma, loc=mu, scale=sigma)
+        np.testing.assert_allclose(x, expected.ppf(np.linspace(0.005, 0.995, 161)), atol=1e-6)
+        np.testing.assert_allclose(curve["y"], expected.pdf(x), rtol=2e-6)
 
 
 @pytest.mark.parametrize("dtype", ["timedelta64", "timedelta64[D]"])

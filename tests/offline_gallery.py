@@ -686,6 +686,17 @@ def inspect_lotka_volterra(page):
     expect(lynx).to_be_checked()
     assert plot.evaluate("el => el.data.map(trace => trace.name)") == ["Lynx", "Lynx"]
 
+    view.get_by_role("button", name="Before fitting").click()
+    for name, center in (("alpha", 0.55), ("gamma", 0.72)):
+        inspector = select_variable(page, name)
+        prior = inspector.locator("section", has_text="Prior distribution")
+        chart = prior.locator(".js-plotly-plot")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.layout.yaxis.title.text") == "Density"
+        x, y = chart.evaluate("el => [el.data[0].x, el.data[0].y]")
+        np.testing.assert_allclose(x[np.argmax(y)], center, atol=1e-6)
+        assert 0 < x[0] < center < x[-1]
+
 
 def inspect_fractional_years(page):
     level = select_variable(page, "level")
