@@ -8,8 +8,8 @@ from ._expressions import array_constant, expression_text
 from ._model import data_array
 
 
-def _imputation_masks(model):
-    """Find observed masks in deterministics that rejoin observed and imputed rows."""
+def imputation_masks(model):
+    """Map each observed variable to its joined deterministics and observed masks."""
     observed, free = set(model.observed_RVs), set(model.free_RVs)
     masks = {}
     for variable in model.deterministics:
@@ -40,17 +40,17 @@ def _imputation_masks(model):
             present is not None
             and missing is not None
             and present.dtype.kind == missing.dtype.kind == "b"
-            and present.ndim == 1
+            and present.ndim > 0
             and np.array_equal(present, ~missing)
         ):
-            masks.setdefault(measured, []).append(present)
+            masks.setdefault(measured, []).append((variable, present))
     return masks
 
 
 def describe_switch_views(model, nodes, constants, include_rows):
     names = {node["id"]: node["name"] for node in nodes}
     scalar_ids = {node["id"] for node in nodes if node["shape"] == []}
-    imputation_masks = _imputation_masks(model) if include_rows else {}
+    masks = imputation_masks(model) if include_rows else {}
     for node in nodes:
         distribution = node["distribution"]
         if not distribution or distribution["family"] != "Poisson":
@@ -98,7 +98,7 @@ def describe_switch_views(model, nodes, constants, include_rows):
             or np.any(np.abs(values.astype(float)) >= 2**53)
         ):
             continue
-        if any(np.array_equal(mask, present) for present in imputation_masks.get(variable, ())):
+        if any(np.array_equal(mask, present) for _, present in masks.get(variable, ())):
             ordered = [None] * len(axis)
             for row, value in zip(np.flatnonzero(mask), values.tolist(), strict=True):
                 ordered[row] = value

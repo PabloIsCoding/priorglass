@@ -1,8 +1,8 @@
 """Pair a recorded Normal measurement with its modeled value and fixed error scale."""
 
-from ._draws import _numeric_draws
 from ._expressions import array_constant
 from ._model import data_array
+from ._time import numeric_values
 
 
 def describe_measurements(model, nodes, draws, idata, alignment, constants, describe_axis):
@@ -46,14 +46,14 @@ def describe_measurements(model, nodes, draws, idata, alignment, constants, desc
             or (errors <= 0).any()
         ):
             continue
-        errors, valid = _numeric_draws(errors)
+        errors, valid = numeric_values(errors)
         if not valid.all():
             continue
 
         observed = data_array(model.rvs_to_values[model[node["name"]]])
         if observed is None or observed.dtype.kind not in "biuf":
             continue
-        numeric, valid = _numeric_draws(observed)
+        numeric, valid = numeric_values(observed)
         sources = {}
         for group, samples in draws.get(latent["id"], {}).items():
             saved = alignment.axes(getattr(idata, group), latent)[dim]

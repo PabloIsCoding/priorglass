@@ -356,19 +356,18 @@ def inspect_volatility(page):
         "Increment=Normal(mu=0.0, sigma=step_size)"
     )
     distribution.get_by_text("Plain text", exact=True).click()
-    histogram = volatility.locator(".js-plotly-plot")
+    volatility.get_by_text("At one coordinate", exact=True).click()
+    histogram = volatility.locator(".plot-disclosure .js-plotly-plot").last
     first = histogram.evaluate("el => Array.from(el.data[0].x)")
     volatility.get_by_role("combobox", name="time", exact=True).select_option(label="2008-05-06")
     other = histogram.evaluate("el => Array.from(el.data[0].x)")
     assert len(first) == len(other) == 80
     assert first != other
-    volatility.get_by_text("Open time paths").click()
     paths = volatility.locator(".time-path-plot")
     expect(paths.locator(".scatterlayer")).to_be_visible()
     first_path = paths.evaluate("el => el.data[0].y")
     assert first_path[:2] == [first[0], other[0]]
     exponentiated = select_variable(page, "exp_volatility")
-    exponentiated.get_by_text("Open time paths").click()
     exp_paths = exponentiated.locator(".time-path-plot")
     expect(exp_paths.locator(".scatterlayer")).to_be_visible()
     np.testing.assert_allclose(exp_paths.evaluate("el => el.data[0].y"), np.exp(first_path))
@@ -382,6 +381,9 @@ def inspect_volatility(page):
     expect(distribution.locator("code")).to_contain_text(
         "sigma=abs(exp(-2 * volatility)) ** (-0.5) * sign(exp(-2 * volatility))"
     )
+    expect(returns.get_by_role("status")).to_have_text("Observed values")
+    assert returns.locator(".time-path-plot").evaluate("el => el.data[0].y.length") == 28
+    returns.get_by_text("All values", exact=True).click()
     expect(returns.get_by_text("Observed data", exact=True)).to_be_visible()
 
 
@@ -630,36 +632,56 @@ def inspect_lotka_volterra(page):
     expect(observed.get_by_text("4 × 2", exact=True)).to_be_visible()
     expect(observed.get_by_text("time, species", exact=True)).to_be_visible()
     expect(observed.locator("math")).to_contain_text("Normal(μ=trajectory,σ=σ)")
+    expect(observed.get_by_role("status")).to_have_text("Observed values")
+    measured = observed.locator(".time-path-plot")
+    assert measured.evaluate("el => el.data.map(trace => trace.y[2])") == [35, 7]
+    observed.get_by_text("All values", exact=True).click()
     expect(observed.locator(".summary-stats dd").first).to_have_text("8")
-    expect(observed.get_by_text("Open time paths")).to_have_count(0)
     trajectory = select_variable(page, "trajectory")
     expect(
         trajectory.get_by_text("alpha, beta, delta, gamma, xto, yto", exact=True)
     ).to_be_visible()
     expect(trajectory.locator("math")).to_contain_text("DifferentialEquation([xto,yto],[α,β,γ,δ])")
     expect(trajectory.locator(".summary-stats")).to_have_count(0)
-    trajectory.get_by_text("Open time paths", exact=True).click()
-    panel = trajectory.locator("section", has_text="Paths over time")
+    panel = trajectory.locator("section", has_text="Over time")
     expect(panel.get_by_text("Posterior paths · 2 of 2 draws shown")).to_be_visible()
     plot = panel.locator(".time-path-plot.js-plotly-plot")
     expect(plot).to_be_visible()
-    species = panel.get_by_label("species", exact=True)
     trajectories = {
         "Hare": [[20, 21.720278, 24.353342, 26.474170], [23, 27.925950, 35.553434, 39.143796]],
         "Lynx": [[7, 7.034202, 7.506906, 8.541399], [5, 5.571742, 7.942963, 13.625353]],
     }
     for label, expected in trajectories.items():
-        species.select_option(label=label)
-        traces = plot.evaluate("el => el.data.map(({ x, y }) => ({ x, y }))")
+        traces = plot.evaluate("(el, name) => el.data.filter(trace => trace.name === name)", label)
         assert [trace["x"] for trace in traces] == [[0, 0.5, 1.25, 2]] * 2
         np.testing.assert_allclose([trace["y"] for trace in traces], expected, rtol=1e-6)
 
+    hare = panel.get_by_role("checkbox", name="Hare")
+    lynx = panel.get_by_role("checkbox", name="Lynx")
+    expect(hare).to_be_checked()
+    expect(lynx).to_be_checked()
+    hare.focus()
+    hare.press("Space")
+    expect(hare).not_to_be_checked()
+    np.testing.assert_allclose(
+        plot.evaluate("el => el.data.map(trace => trace.y)"), trajectories["Lynx"]
+    )
+    trajectory.get_by_text("At one coordinate", exact=True).click()
+    trajectory.get_by_role("combobox", name="species", exact=True).select_option(label="Lynx")
+    histogram = trajectory.locator(".plot-disclosure .js-plotly-plot").last
+    trajectory.get_by_role("combobox", name="time", exact=True).select_option(label="1.25")
+    np.testing.assert_allclose(
+        histogram.evaluate("el => el.data[0].x"), [7.506906, 7.942963], rtol=1e-6
+    )
+
     view = page.get_by_role("group", name="Model view")
     view.get_by_role("button", name="Before fitting").click()
-    expect(trajectory.get_by_text("Open time paths")).to_have_count(0)
+    expect(trajectory.locator(".time-path-plot")).to_have_count(0)
     expect(trajectory.locator("math")).to_contain_text("DifferentialEquation")
     view.get_by_role("button", name="After fitting").click()
-    expect(species.locator("option:checked")).to_have_text("Lynx")
+    expect(hare).not_to_be_checked()
+    expect(lynx).to_be_checked()
+    assert plot.evaluate("el => el.data.map(trace => trace.name)") == ["Lynx", "Lynx"]
 
 
 def test_moved_gallery_offline(tmp_path):

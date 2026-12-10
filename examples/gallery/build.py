@@ -106,7 +106,14 @@ def build(key, output):
                 idata=idata,
                 include_predictive=key == "radon",
                 include_observed_points=key.startswith("linear-regression")
-                or key in {"coal-disasters", "measurement-error", "cafe-waiting-times"},
+                or key
+                in {
+                    "coal-disasters",
+                    "measurement-error",
+                    "cafe-waiting-times",
+                    "stochastic-volatility",
+                    "lotka-volterra",
+                },
                 max_draws=MAX_DRAWS,
             )
             report_written = True

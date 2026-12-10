@@ -106,8 +106,8 @@ function swatch(parent, role) {
   append(parent, "span", undefined, "swatch").style.backgroundColor = colors[role];
 }
 
-function section(title) {
-  const element = append(details, "section");
+function section(title, parent = details) {
+  const element = append(parent, "section");
   append(element, "h3", title);
   return element;
 }
@@ -219,8 +219,9 @@ function hideCoordinatePlot(plot) {
   if (plot.classList.contains("js-plotly-plot")) Plotly.purge(plot);
 }
 
-function showModelChart(node, selection, syncDraws) {
-  const panel = section(node.role === "Free" ? "Prior distribution" : "Likelihood distribution");
+function showModelChart(node, selection, syncDraws, parent) {
+  const panel = section(node.role === "Free" ? "Prior distribution" : "Likelihood distribution",
+    parent);
   const chart = node.chart;
   if (!chart) {
     const note = node.distribution.probability_note
@@ -261,10 +262,10 @@ function showModelChart(node, selection, syncDraws) {
   return syncCoordinates;
 }
 
-function showDraws(node, groups, highlightCoordinate, selection, syncPrior) {
+function showDraws(node, groups, highlightCoordinate, selection, syncPrior, parent) {
   const sources = Object.keys(groups);
   const titles = { posterior: "Posterior draws", prior: "Prior draws" };
-  const panel = section(sources.length > 1 ? "Inference draws" : titles[sources[0]]);
+  const panel = section(sources.length > 1 ? "Inference draws" : titles[sources[0]], parent);
   const source = sources.length > 1
     ? drawSelector(panel, "Draw source", sources.map(key => titles[key]))
     : null;
@@ -366,9 +367,9 @@ function showDraws(node, groups, highlightCoordinate, selection, syncPrior) {
   };
 }
 
-function showDataSummary(node) {
+function showDataSummary(node, parent) {
   const summary = node.summary;
-  const histogram = section(node.role === "Observed" ? "Observed data" : "Data");
+  const histogram = section(node.role === "Observed" ? "Observed data" : "Data", parent);
   let plot;
   if (summary?.histogram) {
     plot = append(histogram, "div", undefined, "plot");
@@ -393,7 +394,7 @@ function showDataSummary(node) {
       notation: scientific ? "scientific" : "standard",
     } : { maximumFractionDigits: 6 });
     const number = value => value == null ? "—" : format.format(value);
-    description(section("Summary statistics"), [
+    description(section("Summary statistics", parent), [
       ["Count", stats.count.toLocaleString()],
       ...(stats.excluded ? [["Non-finite", stats.excluded.toLocaleString()]] : []),
       ...["lower", "upper"].flatMap(bound => {
@@ -404,7 +405,7 @@ function showDataSummary(node) {
     ], "summary-stats");
     if (summary.category_totals) {
       const { name, labels, counts } = summary.category_totals;
-      description(section("Observed counts by " + name),
+      description(section("Observed counts by " + name, parent),
         labels.map((label, index) => [label, counts[index].toLocaleString()]), "summary-stats");
     }
   }
@@ -610,6 +611,22 @@ function showFormula(node) {
   ), node.name + " = " + node.formula);
 }
 
+function plotDisclosure(label, controls, key) {
+  const fold = append(details, "details", undefined, "plot-disclosure");
+  append(fold, "summary", label);
+  fold.open = Boolean(controls[key]);
+  fold.addEventListener("toggle", () => {
+    if (!fold.isConnected) return;
+    controls[key] = fold.open;
+    if (fold.open) {
+      for (const plot of fold.querySelectorAll(".js-plotly-plot")) {
+        Plotly.Plots.resize(plot).catch(() => {});
+      }
+    }
+  });
+  return fold;
+}
+
 function showNode(node, trigger, switching = false) {
   openNode = node;
   opener = trigger;
@@ -638,6 +655,9 @@ function showNode(node, trigger, switching = false) {
   const groupEntry = groupId != null ? [groupId, groups[groupId]]
     : Object.entries(groups).find(([, group]) => group?.coefficients.includes(node.id));
   const selection = coordinateSelection(controls.coordinates, node.chart?.axes, savedDraws, groupEntry);
+  const timePlot = showTimePlot(node, draws, controls.paths, groupEntry != null);
+  const coordinateParent = timePlot?.hasPlot && Object.keys(draws).length
+    ? plotDisclosure("At one coordinate", controls, "atCoordinate") : details;
   let drawControls, highlightCoordinate;
   const onForestSelect = index => drawControls.selectPosteriorCoordinate(index);
   if (forest?.group != null) {
@@ -648,7 +668,8 @@ function showNode(node, trigger, switching = false) {
   if (ownGroup?.counts) showGroupCounts(node.id, ownGroup);
   if (node.measurements) showMeasurements(node, before, controls.measurements ??= {});
   const dataPlot = !ownGroup?.counts && (node.role === "Observed" || node.role === "Data")
-    ? showDataSummary(node) : null;
+    ? showDataSummary(node, timePlot?.hasPlot
+      ? plotDisclosure("All values", controls, "allValues") : details) : null;
   description(details, [
     ["Type", node.dtype ?? "Unavailable"],
     ["Shape", node.shape === null ? "Unavailable" : node.shape.length
@@ -671,19 +692,20 @@ function showNode(node, trigger, switching = false) {
     kind: "binned", ...node.summary.histogram, color: colors[node.role],
   });
   if (node.ordered_observations) showOrderedObservations(node);
+  timePlot?.render();
   const syncPrior = node.distribution && !parents.length
-    ? showModelChart(node, selection, () => drawControls?.syncCoordinates()) : undefined;
+    ? showModelChart(node, selection, () => drawControls?.syncCoordinates(), coordinateParent) : undefined;
   for (const entry of model.relationships?.targets[node.id] ?? []) {
     if (!controls.relationships.has(entry)) controls.relationships.set(entry, {});
     showRelationship(node, entry, model.relationships, before, controls.relationships.get(entry));
   }
   if (Object.keys(draws).length) {
-    showPaths(node, draws, controls.paths);
-    if (forest?.group === null) {
+    if (forest?.group === null && !timePlot?.hasPlot) {
       highlightCoordinate = showForest(node, draws.posterior, onForestSelect);
     }
-    drawControls = showDraws(node, draws, highlightCoordinate, selection, syncPrior);
+    drawControls = showDraws(node, draws, highlightCoordinate, selection, syncPrior, coordinateParent);
   }
+  if (timePlot && !timePlot.hasPlot) details.append(timePlot.panel);
   inspector.scrollTop = scroll;
 }
 

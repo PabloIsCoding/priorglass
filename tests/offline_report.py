@@ -293,7 +293,6 @@ def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path)
         before.click()
         expect(page.locator("#view-exceptions")).to_be_hidden()
         inspector = open_variable(page, "path")
-        inspector.get_by_text("Open time paths").click()
         paths = inspector.locator(".time-path-plot")
         expect(paths.locator(".scatterlayer")).to_be_visible()
         assert paths.evaluate("el => el.data[0].y") == [1, 2, 3]
@@ -731,6 +730,7 @@ def test_offline_fitting_matches_dated_coordinates_across_formats(tmp_path):
         selectors = inspector.get_by_label("date", exact=True)
         selectors.select_option(label="2026-01-02 00:00:00")
         after.click()
+        inspector.get_by_text("At one coordinate", exact=True).click()
         expect(selectors.last.locator("option:checked")).to_have_text(
             re.compile(r"^2026-01-02(?:[T ]|$)")
         )
@@ -781,9 +781,6 @@ def test_offline_time_paths_keep_distinct_instants_in_order(tmp_path, instants, 
         toggle = page.get_by_role("group", name="Model view")
         toggle.get_by_role("button", name="Before fitting").click()
         inspector = open_variable(page, "rate")
-        paths = inspector.get_by_text("Open time paths", exact=True)
-        expect(paths).to_be_visible()
-        paths.click()
         chart = inspector.locator(".time-path-plot")
 
         def assert_path(expected):
@@ -844,6 +841,11 @@ def test_offline_coordinate_identity_in_fitting_views(tmp_path, model_coords, dr
             toggle.get_by_role("button", name="Before fitting").click()
             inspector.get_by_label("site", exact=True).select_option(index=index)
             toggle.get_by_role("button", name="After fitting").click()
+            coordinate_view = inspector.locator(
+                ".plot-disclosure:not([open]) > summary", has_text="At one coordinate"
+            )
+            if coordinate_view.count():
+                coordinate_view.click()
             expect(chart).to_be_visible()
             assert chart.evaluate("el => el.data[0].x") == draws
             inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
@@ -1841,4 +1843,268 @@ def test_stacked_parameters_distinguish_referenced_model_variables(tmp_path):
         expect(lines.last).to_have_text("σNormal=exp(μ)")
         expect(plain).to_be_visible()
         expect(plain).to_have_text(f"{name} ~ Normal(mu=sigma, sigma=exp(mu))")
+        browser.close()
+
+
+def test_offline_numeric_time_default_and_manual_choice(tmp_path):
+    times = [0.75, 0.0, 0.125]
+    with pm.Model(coords={"visit": times, "time": times}) as model:
+        pm.Data("neutral", [40.0, np.inf, 20.0], dims="visit")
+        pm.Data("automatic", [4, 1, 2], dims="time")
+    manual = export_html(model, tmp_path / "manual.html", include_observed_points=True)
+    explicit = export_html(
+        model,
+        tmp_path / "explicit.html",
+        include_observed_points=True,
+        time_axes={"visit": {"label": "Follow-up", "unit": "years"}},
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(manual.as_uri())
+        inspector = open_variable(page, "neutral")
+        chart = inspector.locator(".time-path-plot")
+        expect(chart).to_be_hidden()
+        expect(inspector.get_by_text("Summary statistics", exact=True)).to_be_visible()
+        inspector.get_by_role("combobox", name="Plot over…").select_option(label="visit")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data[0].y") == [None, 20, 40]
+        assert chart.evaluate("el => el.data[0].connectgaps") is False
+        inspector = open_variable(page, "automatic")
+        chart = inspector.locator(".time-path-plot")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data[0].y") == [1, 2, 4]
+
+        page.goto(explicit.as_uri())
+        inspector = open_variable(page, "neutral")
+        chart = inspector.locator(".time-path-plot")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.layout.xaxis.title.text") == "Follow-up (years)"
+        first, second, third = chart.evaluate("el => el.data[0].x")
+        assert (third - second) / (second - first) == 5
+        browser.close()
+
+
+def test_offline_time_series_selection_across_sources(tmp_path):
+    times = [0.0, 0.125, 0.75]
+    sites = ["North", "South", "West"]
+    probes = ["A", "B"]
+    stations = list("ABCDEFG")
+    with pm.Model(
+        coords={
+            "time": times,
+            "site": sites,
+            "probe": probes,
+            "station": stations,
+        }
+    ) as model:
+        pm.Normal("six", dims=("site", "time", "probe"))
+        pm.Normal("seven", dims=("station", "time"))
+    values = np.arange(90).reshape(1, 5, 3, 3, 2)
+    prior = xr.Dataset(
+        {
+            "six": (("chain", "draw", "site", "time", "probe"), values),
+            "seven": (
+                ("chain", "draw", "station", "time"),
+                np.arange(105).reshape(1, 5, 7, 3),
+            ),
+        },
+        coords={"site": sites, "time": times, "probe": probes, "station": stations},
+    )
+    posterior = (prior + 100).isel(site=[1, 2, 0], time=[2, 0, 1], probe=[1, 0])
+    posterior = posterior.transpose("probe", "draw", "time", "station", "chain", "site")
+    idata = az.InferenceData(prior=prior, posterior=posterior)
+    report = export_html(model, tmp_path / "series.html", idata=idata)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "six")
+        boxes = inspector.get_by_role("group", name="Series", exact=True).get_by_role("checkbox")
+        chart = inspector.locator(".time-path-plot")
+        expect(boxes).to_have_count(6)
+        assert chart.evaluate("el => el.data.length") == 18
+        for box in boxes.all():
+            box.uncheck()
+        expect(inspector.get_by_role("status").filter(has_text="Select a series")).to_be_visible()
+
+        chosen = inspector.get_by_role("checkbox", name="South · B")
+        chosen.check()
+        expected = values[0, [0, 2, 4], 1, :, 1]
+        assert chart.evaluate("el => el.data.map(trace => trace.y)") == (expected + 100).tolist()
+        hue = chart.evaluate("el => el.data[0].line.color")
+        page.get_by_role("group", name="Model view").get_by_role(
+            "button", name="Before fitting"
+        ).click()
+        expect(chosen).to_be_checked()
+        assert chart.evaluate("el => el.data.map(trace => trace.y)") == expected.tolist()
+        assert chart.evaluate("el => el.data[0].line.color") == hue
+
+        large = open_variable(page, "seven")
+        chart = large.locator(".time-path-plot")
+        assert chart.evaluate("el => [...new Set(el.data.map(trace => trace.name))]") == ["A"]
+        large.get_by_role("searchbox", name="Find a series").fill("G")
+        large.get_by_role("checkbox", name="G").check()
+        assert chart.evaluate("el => [...new Set(el.data.map(trace => trace.name))]") == ["A", "G"]
+        read_styles = """el => Object.fromEntries(el.data.map((trace, index) => {
+            const group = el.querySelectorAll(".scatterlayer .trace")[index];
+            const line = group.querySelector(".js-line");
+            const style = getComputedStyle(line);
+            return [trace.name, [style.stroke, style.strokeDasharray]];
+        }))"""
+        styles = chart.evaluate(read_styles)
+        assert styles["A"] != styles["G"]
+        large.get_by_role("searchbox", name="Find a series").clear()
+        swatches = large.locator(".time-series-list label .swatch").evaluate_all(
+            "els => els.map(el => getComputedStyle(el).backgroundColor)"
+        )
+        assert swatches[0] != swatches[-1]
+        model_view = page.get_by_role("group", name="Model view")
+        model_view.get_by_role("button", name="After fitting").click()
+        assert chart.evaluate(read_styles) == styles
+        model_view.get_by_role("button", name="Before fitting").click()
+
+        inspector = open_variable(page, "six")
+        expect(inspector.get_by_role("checkbox", name="South · B")).to_be_checked()
+        assert (
+            inspector.locator(".time-path-plot").evaluate("el => el.data.map(trace => trace.y)")
+            == expected.tolist()
+        )
+        browser.close()
+
+
+def test_time_overview_plots_available_joint_draw(tmp_path):
+    with pm.Model(coords={"time": [0.0, 0.5], "site": ["North", "South"]}) as model:
+        pm.Normal("level", dims=("time", "site"))
+    draws = np.full((1, 5, 2, 2), np.nan)
+    draws[0, 1] = [[1, 10], [2, 20]]
+    idata = az.from_dict(
+        posterior={"level": draws}, coords=model.coords, dims={"level": ["time", "site"]}
+    )
+    report = export_html(model, tmp_path / "finite-draw.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "level")
+        chart = inspector.locator(".time-path-plot.js-plotly-plot")
+        assert chart.evaluate("el => el.data.map(trace => [trace.name, trace.y])") == [
+            ["North", [1, 2]],
+            ["South", [10, 20]],
+        ]
+        expect(inspector.get_by_role("status").filter(has_text="Posterior paths")).to_contain_text(
+            "1 of 5"
+        )
+        browser.close()
+
+
+def test_time_overview_includes_series_with_one_jointly_finite_draw(tmp_path):
+    with pm.Model(coords={"time": [0.0, 0.5], "site": ["North", "South"]}) as model:
+        pm.Normal("level", dims=("time", "site"))
+    draws = np.arange(20.0).reshape(1, 5, 2, 2)
+    draws[0, [0, 2, 3, 4], :, 1] = np.nan
+    idata = az.from_dict(
+        posterior={"level": draws}, coords=model.coords, dims={"level": ["time", "site"]}
+    )
+    report = export_html(model, tmp_path / "sparse-site.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "level")
+        expect(inspector.get_by_role("checkbox", name="South")).to_be_checked()
+        chart = inspector.locator(".time-path-plot")
+        north = chart.evaluate("el => el.data.filter(t => t.name === 'North').map(t => t.y)")
+        assert [4, 6] in north
+        assert chart.evaluate("el => el.data.filter(t => t.name === 'South').map(t => t.y)") == [
+            [5, 7]
+        ]
+        inspector.get_by_role("checkbox", name="North").uncheck()
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data.map(t => t.y)") == [[5, 7]]
+        browser.close()
+
+
+def test_time_overview_shows_checked_series_with_disjoint_draws(tmp_path):
+    sites = list("ABCDEFG")
+    times = [0.0, 0.5]
+    with pm.Model(coords={"time": times, "site": sites, "small_site": sites[:4]}) as model:
+        pm.Normal("small", dims=("time", "small_site"))
+        pm.Normal("large", dims=("time", "site"))
+    draws = np.full((1, len(sites), len(times), len(sites)), np.nan)
+    for index in range(len(sites)):
+        draws[0, index, :, index] = [index * 10, index * 10 + 1]
+    draws[0, 2, 1, 2] = np.nan
+    idata = az.from_dict(
+        posterior={"small": draws[:, :4, :, :4], "large": draws},
+        coords=model.coords,
+        dims={"small": ["time", "small_site"], "large": ["time", "site"]},
+    )
+    report = export_html(model, tmp_path / "disjoint-series.html", idata=idata)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "small")
+        chart = inspector.locator(".time-path-plot")
+        assert chart.evaluate("el => el.data.map(t => [t.name, t.y])") == [
+            ["A", [0, 1]],
+            ["B", [10, 11]],
+            ["C", [20, None]],
+            ["D", [30, 31]],
+        ]
+        assert chart.evaluate(
+            "el => el.data.filter(t => t.line.dash === 'dash').map(t => [t.mode, t.marker.symbol])"
+        ) == [["lines+markers", "circle-open"]]
+        expect(inspector.get_by_role("status").filter(has_text="Posterior paths")).to_contain_text(
+            "Dashed lines and open markers use additional draws"
+        )
+
+        inspector = open_variable(page, "large")
+        chart = inspector.locator(".time-path-plot")
+        first = chart.evaluate("el => [el.data[0].name, el.data[0].x, el.data[0].y]")
+        assert first == ["A", times, [0, 1]]
+        inspector.get_by_role("checkbox", name="F").check()
+        assert chart.evaluate("el => el.data.map(t => [t.name, t.x, t.y])") == [
+            first,
+            ["F", times, [50, 51]],
+        ]
+        inspector.get_by_role("checkbox", name="A", exact=True).uncheck()
+        assert chart.evaluate("el => el.data.map(t => [t.name, t.x, t.y, t.line.dash])") == [
+            ["F", times, [50, 51], "dash"]
+        ]
+        browser.close()
+
+
+def test_newly_available_series_open_together_when_switching_sources(tmp_path):
+    with pm.Model(coords={"time": [0.0, 0.5], "site": ["North", "South"]}) as model:
+        pm.Normal("level", dims=("time", "site"))
+    prior = np.array([[[[1.0, 10.0], [2.0, 20.0]]]])
+    posterior = prior.copy()
+    posterior[..., 1] = np.nan
+    idata = az.from_dict(
+        prior={"level": prior},
+        posterior={"level": posterior},
+        coords=model.coords,
+        dims={"level": ["time", "site"]},
+    )
+    report = export_html(model, tmp_path / "sources.html", idata=idata)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "level")
+        chart = inspector.locator(".time-path-plot")
+        assert chart.evaluate("el => el.data.map(t => t.name)") == ["North"]
+        view = page.get_by_role("group", name="Model view")
+        view.get_by_role("button", name="Before fitting").click()
+        assert chart.evaluate("el => el.data.map(t => t.name)") == ["North", "South"]
+        inspector.get_by_role("checkbox", name="North").uncheck()
+        view.get_by_role("button", name="After fitting").click()
+        expect(inspector.get_by_role("checkbox", name="North")).not_to_be_checked()
+        expect(chart).to_be_hidden()
+        view.get_by_role("button", name="Before fitting").click()
+        assert chart.evaluate("el => el.data.map(t => t.name)") == ["South"]
         browser.close()

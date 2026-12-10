@@ -102,77 +102,243 @@ function showForest(node, posterior, selectCoordinate) {
   };
 }
 
-function showPaths(node, groups, state) {
-  const sources = Object.keys(groups).filter(source => groups[source].time);
-  if (!sources.length) return;
-  const panel = section("Paths over time");
-  const fold = append(panel, "details");
-  append(fold, "summary", "Open time paths");
-  fold.open = Boolean(state.open);
-  fold.addEventListener("toggle", () => {
-    if (!fold.isConnected) return;
-    state.open = fold.open;
-    if (!fold.open || fold.querySelector(".plot")) return;
-    const source = drawSelector(fold, "Path source", sources.map(key =>
-      key === "prior" ? "Prior paths" : "Posterior paths"));
-    source.parentElement.hidden = sources.length === 1;
-    const coordinate = drawSelector(fold, "", []);
-    const status = append(fold, "p", undefined, "muted");
-    const plot = append(fold, "div", undefined, "plot time-path-plot");
-    function selectSource() {
-      const key = sources[source.selectedIndex];
-      const stateAxis = groups[key].axes[1];
-      coordinate.parentElement.hidden = !stateAxis;
-      if (stateAxis) {
-        const selected = state.coordinate
-          ? coordinateIndex(stateAxis, state.coordinate.axis, state.coordinate.index, true) : -1;
-        coordinate.setAttribute("aria-label", stateAxis.name);
-        coordinate.parentElement.firstChild.textContent = stateAxis.name;
-        coordinate.replaceChildren();
-        stateAxis.labels.forEach(value => append(coordinate, "option", value));
-        coordinate.selectedIndex = Math.max(0, selected);
+const timeSeriesColors = ["#005fcc", "#aa4100", "#087446", "#6e35a6", "#9d285d", "#246c82"];
+
+function timeSeriesColor(index) {
+  if (index < timeSeriesColors.length) return timeSeriesColors[index];
+  // Space successive hues around the wheel so nearby series get different colors.
+  const hue = (47 + (index - timeSeriesColors.length) * 137.508) % 360;
+  return `hsl(${hue}, 76%, 34%)`;
+}
+
+function timeSeries(group, axisIndex, rows) {
+  const strides = new Array(group.axes.length);
+  let stride = 1;
+  for (let i = strides.length - 1; i >= 0; i--) {
+    strides[i] = stride;
+    stride *= group.axes[i].labels.length;
+  }
+  let series = [{ base: 0, labels: [], keys: [] }];
+  group.axes.forEach((axis, i) => {
+    if (i === axisIndex) return;
+    const keys = coordinateKeys(axis);
+    const order = axis.model_order ?? axis.labels.map((_, index) => index);
+    series = series.flatMap(entry => order.map(index => ({
+      base: entry.base + index * strides[i],
+      labels: [...entry.labels, axis.labels[index]],
+      keys: [...entry.keys, [
+        axis.position ?? axis.name, axis.saved_coordinates ?? false, keys[index],
+      ]],
+    })));
+  });
+  return series.flatMap(entry => {
+    const indices = rows.map(row => entry.base + row * strides[axisIndex]);
+    if (!indices.some(index => group.values[index].some(Number.isFinite))) return [];
+    return [{ indices, key: JSON.stringify(entry.keys), label: entry.labels.join(" · ") }];
+  });
+}
+
+function timeDrawHasValues(values, entry, sample) {
+  return entry.indices.some(index => Number.isFinite(values[index][sample]));
+}
+
+function timeDrawIndices(values, series) {
+  const limit = series.length === 1 ? 20 : 3;
+  const retained = values[0].length;
+  const available = new Set();
+  for (const row of values) {
+    row.forEach((value, index) => {
+      if (Number.isFinite(value)) available.add(index);
+    });
+    if (available.size === retained) break;
+  }
+  const usable = [...available].sort((a, b) => a - b);
+  const count = Math.min(limit, usable.length);
+  const spaced = Array.from({ length: count }, (_, index) =>
+    usable[count === 1 ? 0 : Math.floor(index * (usable.length - 1) / (count - 1))]);
+  const hasValues = (entry, sample) => timeDrawHasValues(values, entry, sample);
+  if (series.every(entry => spaced.some(sample => hasValues(entry, sample)))) return spaced;
+
+  // Use one shared set of draws, chosen independently of the checkboxes.
+  const coverage = new Map([...new Set([...spaced, ...usable])].map(sample => [
+    sample, series.filter(entry => hasValues(entry, sample)),
+  ]));
+  const uncovered = new Set(series);
+  const selected = new Set();
+  while (selected.size < count && uncovered.size) {
+    let best;
+    let most = 0;
+    for (const [sample, entries] of coverage) {
+      // Include the first series in large collections, where it is the default.
+      if (series.length > 6 && !selected.size && !entries.includes(series[0])) continue;
+      const covered = entries.filter(entry => uncovered.has(entry)).length;
+      if (covered > most) {
+        best = sample;
+        most = covered;
       }
-      render();
     }
-    function render() {
-      const { axes, values, total, time } = groups[sources[source.selectedIndex]];
-      const [axis, stateAxis] = axes;
-      const label = plotLabel(axis.name);
-      let rows = values;
-      if (stateAxis) {
-        const index = coordinate.selectedIndex;
-        state.coordinate = { axis: stateAxis, index };
-        rows = time.rows.map(row => values[row * stateAxis.labels.length + index]);
+    if (!most) break;
+    selected.add(best);
+    for (const entry of coverage.get(best)) uncovered.delete(entry);
+    coverage.delete(best);
+  }
+  return [...new Set([...selected, ...spaced])].slice(0, count).sort((a, b) => a - b);
+}
+
+function showTimePlot(node, draws, state, grouped) {
+  const groups = node.time_values ? { recorded: node.time_values } : draws;
+  const sources = Object.keys(groups).filter(key => groups[key].time);
+  if (!sources.length) return null;
+  const titles = {
+    posterior: "Posterior paths",
+    prior: "Prior paths",
+    recorded: node.role === "Observed" ? "Observed values" : "Data values",
+  };
+  const panel = section("Over time");
+  const source = drawSelector(panel, "Path source", sources.map(key => titles[key]));
+  source.parentElement.hidden = sources.length < 2;
+  const defaultAxis = ({ time }) => grouped && !time.explicit ? null : time.default;
+  const preferred = sources.find(key => defaultAxis(groups[key]) != null) ?? sources[0];
+  source.selectedIndex = sources.indexOf(sources.includes(state.source) ? state.source : preferred);
+  const axis = drawSelector(panel, "Plot over…", []);
+  const controls = append(panel, "div", undefined, "time-series");
+  const status = append(panel, "p", undefined, "muted");
+  status.setAttribute("role", "status");
+  const plot = append(panel, "div", undefined, "plot time-path-plot");
+
+  function selectAxis() {
+    controls.replaceChildren();
+    const key = sources[source.selectedIndex];
+    const group = groups[key];
+    const choice = group.time.choices[axis.selectedIndex - 1];
+    if (!choice) {
+      plot.hidden = true;
+      status.textContent = "";
+      if (plot.classList.contains("js-plotly-plot")) Plotly.purge(plot);
+      return;
+    }
+    const axisIndex = group.axes.findIndex(item => item.name === choice.axis);
+    const series = timeSeries(group, axisIndex, choice.rows);
+    const id = group.axes[axisIndex].position ?? choice.axis;
+    const selection = state.series ??= new Map();
+    if (!selection.has(id)) selection.set(id, { colors: new Map(), visibility: new Map() });
+    const { colors: palette, visibility } = selection.get(id);
+    const isEnabled = entry => visibility.get(entry.key) ?? (series.length <= 6 || entry === series[0]);
+    for (const entry of series) {
+      if (!palette.has(entry.key)) {
+        palette.set(entry.key, timeSeriesColor(palette.size));
       }
-      const hoverLabels = (stateAxis ? time.x : axis.labels).map(plotLabel);
-      const dateAxis = time.scale === "date";
-      // ISO strings keep Plotly from shifting numeric dates into the browser's time zone.
-      const x = dateAxis ? time.x.map(timestamp => new Date(timestamp).toISOString()) : time.x;
-      const unit = dateAxis ? (time.utc ? " (UTC)" : "")
-        : time.scale === "elapsed" ? " (seconds since first timestamp)"
-          : time.scale === "order" ? " (timestamp order)" : "";
-      const count = Math.min(20, rows[0].length);
-      const traces = Array.from({ length: count }, (_, index) => {
-        const sample = count === 1 ? 0 : Math.floor(index * (rows[0].length - 1) / (count - 1));
-        return {
-          type: "scatter", mode: "lines", x, y: rows.map(row => row[sample]),
-          customdata: hoverLabels, hovertemplate: "%{customdata}<br>%{y}",
-          opacity: 0.55, line: { color: colors[node.role], width: 1.5 },
-          name: "Draw " + (sample + 1), connectgaps: false,
-        };
+    }
+    const recorded = key === "recorded";
+    const samples = recorded ? [0] : timeDrawIndices(group.values, series);
+    const date = choice.scale === "date";
+    const x = date ? choice.x.map(value => new Date(value).toISOString()) : choice.x;
+    const suffix = date && choice.utc ? " (UTC)" : {
+      elapsed: " (seconds since first timestamp)",
+      order: " (timestamp order)",
+    }[choice.scale] ?? "";
+    const hover = (choice.labels ?? choice.x).map(plotLabel);
+    const revision = JSON.stringify([key, id]);
+    const search = series.length > 6 ? append(controls, "input") : null;
+    if (search) {
+      search.type = "search";
+      search.placeholder = "Find a series";
+      search.setAttribute("aria-label", "Find a series");
+    }
+    const list = append(controls, "div", undefined, "time-series-list");
+    if (series.length > 1 || (series.length === 1 && visibility.has(series[0].key))) {
+      list.setAttribute("role", "group");
+      list.setAttribute("aria-label", "Series");
+      for (const entry of series) {
+        const label = append(list, "label");
+        const box = append(label, "input");
+        box.type = "checkbox";
+        box.checked = isEnabled(entry);
+        const swatch = append(label, "span", undefined, "swatch");
+        swatch.style.backgroundColor = palette.get(entry.key);
+        append(label, "span", entry.label);
+        box.addEventListener("change", () => {
+          visibility.set(entry.key, box.checked);
+          render();
+        });
+        search?.addEventListener("input", () => {
+          label.hidden = !entry.label.toLowerCase().includes(search.value.trim().toLowerCase());
+        });
+      }
+    }
+
+    function render() {
+      const displayed = series.filter(isEnabled);
+      plot.hidden = displayed.length === 0;
+      if (!displayed.length) {
+        status.textContent = "Select a series to display";
+        return;
+      }
+      const shown = new Set();
+      function path(entry, sample, additional = false) {
+        const y = entry.indices.map(index => group.values[index][sample]);
+        if (!y.some(Number.isFinite)) return [];
+        shown.add(sample);
+        const isolated = y.some((value, i) => value !== null && y[i - 1] == null && y[i + 1] == null);
+        return [{
+          type: "scatter", x, y, connectgaps: false, customdata: hover,
+          mode: recorded || isolated ? "lines+markers" : "lines",
+          hovertemplate: "%{customdata}<br>%{y}" + (additional ? "<br>Additional retained draw" : ""),
+          name: plotLabel(entry.label || titles[key]),
+          opacity: additional || samples.length === 1 ? 1 : 0.62,
+          line: { color: palette.get(entry.key), width: 2, dash: additional ? "dash" : "solid" },
+          marker: { symbol: additional ? "circle-open" : "circle" },
+        }];
+      }
+      let hasAdditional = false;
+      const traces = displayed.flatMap(entry => {
+        const shared = samples.flatMap(sample => path(entry, sample));
+        if (shared.length) return shared;
+        // Each listed series has at least one plottable retained draw.
+        const sample = group.values[entry.indices[0]].findIndex((_, index) =>
+          timeDrawHasValues(group.values, entry, index));
+        hasAdditional = true;
+        return path(entry, sample, true);
       });
-      status.textContent = source.options[source.selectedIndex].textContent +
-        " · " + count + " of " + total + " draws shown";
+      status.textContent = titles[key] + (recorded ? "" : " · " + shown.size + " of " + group.total
+        + " draws shown") + (hasAdditional ? " · Dashed lines and open markers use additional draws" : "");
       Plotly.react(plot, traces, {
-        showlegend: false, margin: { t: 10, r: 15, l: 55, b: 50 },
-        xaxis: { title: { text: label + unit }, type: dateAxis ? "date" : "linear" },
+        showlegend: false, margin: { t: 10, r: 12, l: 55, b: 55 },
+        xaxis: {
+          title: { text: plotLabel(choice.label) + suffix }, type: date ? "date" : "linear",
+          range: [x[0], x.at(-1)],
+          uirevision: revision,
+        },
         yaxis: { title: { text: plotLabel(node.name) }, automargin: true },
       }, chartConfig);
     }
-    source.addEventListener("change", selectSource);
-    coordinate.addEventListener("change", render);
+    render();
+  }
+
+  function selectSource() {
+    const group = groups[sources[source.selectedIndex]];
+    const { choices } = group.time;
+    const initial = defaultAxis(group);
+    axis.replaceChildren();
+    append(axis, "option", "Choose a coordinate");
+    choices.forEach(choice => append(axis, "option", choice.label));
+    const selected = choices.findIndex(choice => choice.axis === state.axis);
+    axis.selectedIndex = (selected < 0 ? initial ?? -1 : selected) + 1;
+    axis.parentElement.hidden = choices.length === 1 && initial != null;
+    selectAxis();
+  }
+
+  axis.addEventListener("change", () => {
+    state.axis = groups[sources[source.selectedIndex]].time.choices[axis.selectedIndex - 1]?.axis;
+    selectAxis();
+  });
+  source.addEventListener("change", () => {
+    state.source = sources[source.selectedIndex];
     selectSource();
   });
+  const group = groups[sources[source.selectedIndex]];
+  const hasPlot = defaultAxis(group) != null || group.time.choices.some(item => item.axis === state.axis);
+  return { panel, render: selectSource, hasPlot };
 }
 
 function showOrderedObservations(node) {

@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–18 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes sixteen reports based on PyMC tutorials and Statistical Rethinking.
+Milestones 1–19 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes sixteen reports based on PyMC tutorials and Statistical Rethinking.
 
 ## Project history
 
@@ -24,6 +24,7 @@ Milestones 1–18 are complete. The [local gallery](#6-validate-the-visualizer-a
 | [16 · Measurement error and correlated group effects](#16-inspect-measurement-error-and-correlated-group-effects) | Readers can compare a region’s recorded measurement and standard error with its latent estimate from a selected draw. In the café report, they can trace the LKJ covariance prior to the paired intercept and slope that determine each café’s morning and afternoon means. |
 | [17 · Explicit and marginalized Gaussian processes](#17-follow-explicit-and-marginalized-gaussian-processes) | In the spatial report, readers can select a society and trace its latent effect into the Poisson log rate. In the marginal regression, the likelihood equation shows how the training function contributes Matérn 5/2 covariance across observations and how measurement noise adds to the diagonal. |
 | [18 · External likelihoods and ODE solvers](#18-inspect-models-with-external-likelihoods-and-ode-solvers) | Readers can inspect a black-box likelihood’s observations and trace its inputs to their priors before sampling. In the predator–prey report, they can trace six inputs through the ODE solver to the observation mean and select either species to inspect its supplied trajectories in time order. |
+| [19 · Time on the horizontal axis](#19-put-time-on-the-horizontal-axis) | Reports recognize time coordinates, and authors can declare numeric times such as fractional years to preserve irregular spacing. Small sets of series open together so readers can compare paths, then hide individual series to follow one in detail. |
 
 ## 1. Export one model end to end
 
@@ -291,3 +292,52 @@ Both fixtures already exported before sampling in a PyMC 5.28.5 probe. Graph edg
 
 - **Black-box likelihood.** Use the no-gradient `CustomDist` example backed by a NumPy log likelihood. Before sampling, open `likelihood`, verify the observed summary and the edges from `m` and `c`, and identify the custom likelihood. A local explanation that its calculation is unavailable is sufficient. Verify that the reader can still open both parameter inspectors and their prior plots offline. [PyMC, Using a black box likelihood function](https://www.pymc.io/projects/examples/en/latest/howto/blackbox_external_likelihood_numpy.html)
 - **Lotka–Volterra predator–prey model.** Use the built-in `DifferentialEquation` formulation with four rates and two initial populations. Open `Y_obs` and trace all six inputs through the solver to the observation mean. Use a short synthetic time grid with clearly different hare and lynx series. Verify the observed shape is time by two species. Save the solver output as a named deterministic in the fitted fixture, supply labeled draws, and select each species. Check values against the corresponding trajectory in chronological order and distinguish the supplied trajectory draws from the recorded observations. [PyMC, ODE Lotka–Volterra With Bayesian Inference in Multiple Ways](https://www.pymc.io/projects/examples/en/latest/ode_models/ODE_Lotka_Volterra_multiple_ways.html)
+
+## 19. Put time on the horizontal axis
+
+Opening `trajectory` in the predator–prey gallery should immediately show Hare and Lynx together on the solver’s time grid. A reader can turn off Hare to follow Lynx, then turn Hare back on. Opening `Y_obs` should show the two recorded series, including before fitting. Make **Over time** the first visible plot on eligible nodes. On draw nodes, **At one coordinate** answers “what was the distribution for Lynx at 1.25?” with its histogram and an available prior comparison. On observations and inputs, **All values** leads to the aggregate histogram and statistics.
+
+### Recognize a time axis
+
+Use one Python resolver for recorded arrays and supplied draws. Consider every value dimension, in any position. Reserve `chain` and `draw` for identifying samples. Share a verified model time axis across nodes carrying the same dimension and aligned coordinates. Evidence found only in saved draws applies to that source. For each eligible choice, give the renderer the dimension, axis scale, label, X values and corresponding row indices. Identify which view to open.
+
+| Evidence | Horizontal axis |
+| --- | --- |
+| Typed dates or datetimes, or a coordinate consisting entirely of valid ISO dates or timestamps | Calendar time. Preserve original labels on hover and the existing handling of time zones and submillisecond spacing. |
+| Typed durations with a common unit | Elapsed time, labeled with that unit. |
+| A verified ODE solver grid or a random walk’s identified step dimension | Use the solver times or the walk’s time coordinates. With only verified ordinal steps, label the axis **Time step**. |
+| Finite numeric coordinates on a declared dimension named `time`, `year` or `elapsed_time` (case-insensitive), or on a coordinate marked `axis="T"` or `standard_name="time"` | Use the actual numbers on a linear scale, including fractional and irregularly spaced values. |
+
+Open the time plot when one dimension qualifies and the source has plottable values. Require at least two time coordinates, all present, comparable and unique within each series. An increasing index, a vector of plausible years, or a variable name by itself leaves the ordinary inspector in place. If two dimensions qualify, let the reader choose. If the dimension also supplies the levels of a validated group effect, open its group comparison. A **Plot over…** control lets the offline reader choose an axis for that node, including a numeric coordinate with a neutral name, using values already in the report.
+
+### Declare time at export
+
+Add a keyword-only `time_axes` mapping keyed by model dimension. A declaration applies to every node carrying that dimension. A single explicit time dimension on a node takes precedence over inferred defaults. For example, if `visit` holds year fractions, these settings label the horizontal axis **Time since baseline (years)**.
+
+```python
+with pm.Model(coords={"visit": [0.0, 0.125, 0.75]}) as model:
+    pm.Normal("reading", 0, 1, observed=[2.5, 2.0, 3.0], dims="visit")
+
+export_html(
+    model,
+    "followup.html",
+    time_axes={"visit": {"label": "Time since baseline", "unit": "years"}},
+    include_observed_points=True,
+)
+```
+
+If `visit` holds row IDs and the fractions live in `pm.Data("yearfraction", ..., dims="visit")`, add `"data": "yearfraction"` to that declaration and set `include_observed_points=True`. Use the IDs for alignment and the fractions for X. Labels and units describe the supplied values without converting them. A value of `False` excludes a dimension from automatic time selection. Report an invalid declaration at export with the dimension and reason, including an unknown name, a clock on a different dimension of the same length, or repeated or nonfinite clock values.
+
+### Draw and control the series
+
+- Bind each source by dimension and typed coordinate identity. A saved time coordinate can describe its own draws. Using a model clock for draws requires matching the rows. If a saved data clock contradicts the model’s clock, or the mapping is ambiguous, use coordinate inspection for that source. Sort times with their corresponding values, reusing the exported draw array through a row mapping. Hold `(chain, draw)` fixed along a path and share the overview tuples across series. Leave gaps for missing Y values.
+- A series is one combination of the remaining value coordinates, such as a species or a (site, sensor) pair. Count the series with plottable values. Show a single series directly. For two through six, show all on shared axes with a labeled checkbox per series. For seven or more, start with the first plottable series in model coordinate order (saved order for a source with only saved labels) and offer a searchable chooser to add or remove any series. Build traces for enabled series only.
+- Give each series a stable color and a keyboard-operable toggle covering all of its draws. For a single series, keep the existing limit of 20 paths. For multiple series, start with up to three evenly spaced retained draws and favor broader coverage if those draws leave any series empty. Show one additional draw for a checked series that is still empty, with a dashed line or open markers. Six series open with at most 18 paths. Label the source and draw count. Hiding a series preserves the draw selection and time range. If all are hidden, show **Select a series to display** beside the controls. Remember the selection when reopening the node or switching fitting views, matching series by identity.
+- Show **Observed values** and **Data values** from exported rows. Row-level values, including a data-backed clock, require `include_observed_points=True` and `max_values > 0`. Coordinate-based draw paths follow `max_draws`. Before fitting, show supplied prior paths when available. After fitting, prefer supplied posterior paths. A node with only a model distribution or formula opens its existing inspector. Opt the volatility and predator–prey gallery reports into observed rows so readers can see both uses.
+
+### Acceptance checks
+
+- Open the installed-wheel predator–prey report offline. On the first click, `trajectory` shows both species on `[0, 0.5, 1.25, 2]` despite the saved axes and labels being permuted. The two joint draws start at (Hare 20, Lynx 7) and (Hare 23, Lynx 5). Toggle Hare by keyboard and verify both Lynx paths keep their values. In an unsampled export, `Y_obs` shows Hare 35 and Lynx 7 at 1.25.
+- Open `volatility` and `exp_volatility` on their dated prior paths and `returns` on the recorded returns. Check that exponentiation agrees draw by draw. Verify the gaps at 1890 and 1934 on `disasters_observed`, the county forest on radon’s `alpha`, the trolley response selector and the observed summary on the café’s `wait` despite its numbered visits.
+- Use a synthetic `visit` coordinate with year fractions `[0.0, 0.125, 0.75]`. Check the ordinary default, the reader’s manual choice, and the automatic time view after declaring `visit`. Verify that the second interval is five times the first. The same numbers on a dimension named `time` should qualify automatically. Repeat with three sensors and three visits, row IDs and a separate data clock, transposed axes, and reordered prior and posterior labels. Check plotted values against the original arrays.
+- Exercise six and seven series, including a node with two non-time dimensions. Test hiding all, restoring one, reopening, and switching fitting views. Cover competing time axes, an explicit opt-out, duplicate instants, an unmatched draw coordinate and a missing Y. With row export off or `max_values=0`, verify that the exported time plots omit row-level data and observation arrays, including data-backed times. With `max_draws=0`, verify the observed series in both a model-only export and one supplied with draws. At handoff, update the README and gallery walkthroughs and link the local predator–prey and fractional-year reports with the nodes to open.

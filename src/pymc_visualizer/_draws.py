@@ -12,10 +12,9 @@ from xarray import DataArray
 from ._coordinates import (
     axis_coordinates,
     coordinate_keys,
-    describe_time_axis,
     model_positions,
 )
-from ._expressions import differential_equation
+from ._time import nullable_values, numeric_values
 
 _FOREST_PROBABILITY = 0.94
 
@@ -193,62 +192,21 @@ def select_draws(draws, axes, limit):
     return total, selected.transpose(sample_dim, *axes).values
 
 
-def _numeric_draws(raw):
-    numeric = raw.astype(np.float64, copy=False)
-    valid = np.isfinite(numeric)
-    if raw.dtype.kind in "iu" and raw.itemsize >= 8:
-        valid &= np.abs(numeric) < 2**53
-    return numeric, valid
-
-
-def _solver_time(solver, axes, state_descriptor):
-    time_axis, state_axis = axes.values()
-    if (
-        (time_axis.position, state_axis.position) != (0, 1)
-        or time_axis.model_rows is None
-        or solver.n_times < 2
-    ):
-        return None
-    if state_axis.model_rows is None:
-        # A path uses one saved state across all times. Without model labels,
-        # distinct saved labels suffice to select that state in the report.
-        if state_axis.has_model_labels or state_axis.labels is None:
-            return None
-        keys = set(coordinate_keys(state_descriptor))
-        if None in keys or len(keys) != len(state_descriptor["labels"]):
-            return None
-    times = np.asarray(solver.times, dtype=float)
-    if not np.isfinite(times).all() or np.unique(times).size != times.size:
-        return None
-    order = np.argsort(times)
-    return {
-        "scale": "numeric",
-        "x": times[order].tolist(),
-        "rows": [time_axis.model_rows[index] for index in order],
-    }
-
-
-def _draw_payload(draws, axes, limit, describe_axis, solver):
+def _draw_payload(draws, axes, limit, describe_axis, time_axes, node):
     if axes is None:
         return None
     selection = select_draws(draws, axes, limit)
     if selection is None:
         return None
     total, samples = selection
-    numeric, valid = _numeric_draws(samples.reshape(samples.shape[0], -1).T)
-    if not valid.all():
-        numeric = numeric.astype(object)
-        numeric[~valid] = None
+    numeric, valid = numeric_values(samples.reshape(samples.shape[0], -1).T)
 
     descriptors = []
-    time = None
     for dim, saved in axes.items():
         labels = saved.labels if saved.labels is not None else range(draws.sizes[dim])
         axis = {"position": saved.position, "name": str(dim), **describe_axis(labels)}
         if saved.labels is None:
             axis["saved_keys"] = None
-        if len(axes) == 1:
-            time = describe_time_axis(axis)
         if not saved.has_model_labels:
             if saved.model_rows is None:
                 # These labels can identify another saved cell but not a model ordinal.
@@ -264,15 +222,31 @@ def _draw_payload(draws, axes, limit, describe_axis, solver):
                     axis["saved_keys"] = saved_keys
                 axis["keys"] = model_keys
         descriptors.append(axis)
-    if solver is not None and len(axes) == 2:
-        time = _solver_time(solver, axes, descriptors[1])
-    payload = {"total": total, "axes": descriptors, "values": numeric.tolist()}
-    if time is not None:
+    payload = {"total": total, "axes": descriptors, "values": nullable_values(numeric, valid)}
+    if (
+        axes
+        and valid.any()
+        and (
+            time := time_axes.describe(
+                node,
+                descriptors,
+                [(saved.labels, saved.model_rows) for saved in axes.values()],
+                samples.shape[1:],
+                draws,
+            )
+        )
+        is not None
+    ):
         payload["time"] = time
+        for axis, saved in zip(descriptors, axes.values(), strict=True):
+            if saved.model_rows is not None and saved.model_rows != list(
+                range(len(axis["labels"]))
+            ):
+                axis["model_order"] = saved.model_rows
     return payload
 
 
-def describe_draws(model, nodes, idata, max_draws, alignment, describe_axis):
+def describe_draws(nodes, idata, max_draws, alignment, describe_axis, time_axes):
     limit = operator.index(max_draws)
     if limit < 0:
         raise ValueError("max_draws must be nonnegative")
@@ -295,7 +269,8 @@ def describe_draws(model, nodes, idata, max_draws, alignment, describe_axis):
                 alignment.axes(dataset, node),
                 limit,
                 describe_axis,
-                differential_equation(model[name]) if node["role"] == "Deterministic" else None,
+                time_axes,
+                node,
             )
             if payload is not None:
                 results.setdefault(node["id"], {})[group] = payload
@@ -338,7 +313,7 @@ def describe_forests(nodes, draws, idata, group_summaries):
         for label in order:
             index = positions[label]
             raw = samples.isel({dim: index}).values.reshape(-1)
-            numeric, valid = _numeric_draws(raw)
+            numeric, valid = numeric_values(raw)
             values = numeric[valid]
             if values.size < 2:
                 continue

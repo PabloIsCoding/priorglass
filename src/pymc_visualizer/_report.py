@@ -19,6 +19,7 @@ from ._measurements import describe_measurements
 from ._model import describe_model
 from ._previews import describe_previews
 from ._relationships import describe_relationships
+from ._time import TimeAxes
 from ._views import describe_switch_views
 
 _ASSETS = files("pymc_visualizer").joinpath("assets")
@@ -53,6 +54,7 @@ def export_html(
     relationships: Mapping | None = None,
     include_predictive: bool = False,
     include_observed_points: bool = False,
+    time_axes: Mapping | None = None,
 ) -> Path:
     """Write an offline report and return its path.
 
@@ -66,6 +68,9 @@ def export_html(
     to embed matched predictor locations and predictive outcome summaries.
     Set `include_observed_points` to embed aligned observation rows for
     supported relationships, ordered observation plots, and measurement comparisons.
+    `time_axes` maps model dimensions to time-axis settings (`label`, `unit`,
+    and an optional `data` clock) or False to disable automatic selection.
+    Plotting recorded rows or using a data clock requires `include_observed_points`.
     Existing files at `path` are overwritten.
     """
     constants = {}
@@ -73,6 +78,10 @@ def export_html(
     model_axis = partial(describe_model_coordinates, object_keys=object_keys)
     draw_axis = partial(describe_coordinates, object_keys=object_keys)
     description = describe_model(model, max_values, constants, model_axis)
+    clocks = TimeAxes(
+        model, description["nodes"], time_axes, include_observed_points and max_values > 0, idata
+    )
+    clocks.describe_recorded(description["nodes"], model_axis)
     describe_switch_views(
         model, description["nodes"], constants, include_observed_points and max_values > 0
     )
@@ -80,7 +89,7 @@ def export_html(
         coefficient_feature_dims(model, description["nodes"]) if idata is not None else {}
     )
     alignment = DrawAlignment(model.coords, feature_dims)
-    draws = describe_draws(model, description["nodes"], idata, max_draws, alignment, draw_axis)
+    draws = describe_draws(description["nodes"], idata, max_draws, alignment, draw_axis, clocks)
     describe_categories(model, description["nodes"], draws, idata, alignment, model_axis)
     if include_observed_points and max_values > 0:
         describe_measurements(

@@ -179,6 +179,13 @@ dd, code { overflow-wrap: anywhere; }
 code { display: block; padding: .55rem .7rem; border-radius: .45rem; background: #eef4f1; }
 .draw-coordinates { display: grid; gap: .35rem; }
 .draw-coordinates:empty { display: none; }
+.plot-disclosure > section { margin-top: .75rem; }
+.time-series:empty { display: none; }
+.time-series input[type="search"] { width: 100%; font: inherit; margin-bottom: .35rem; }
+.time-series-list { display: flex; flex-wrap: wrap; gap: .35rem .75rem; max-height: 9rem; overflow: auto; }
+.time-series-list label { display: flex; align-items: center; gap: .3rem; overflow-wrap: anywhere; }
+.time-series-list label[hidden] { display: none; }
+.time-path-plot { height: 245px; }
 .draw-field {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);

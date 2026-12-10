@@ -156,7 +156,7 @@ def describe_model_coordinates(values, object_keys=None):
 
 
 def _time_coordinate(key):
-    if key is None:
+    if not isinstance(key, str):
         return None
     kind, _, text = key.partition(":")
     match = _ISO_DATE.fullmatch(text) if kind in {"label", "date", "utc"} else None
@@ -175,30 +175,29 @@ def _time_coordinate(key):
     return ticks, kind == "utc" or offset is not None
 
 
-def describe_time_axis(axis):
-    """Keep ordered date coordinates precise before converting them for Plotly."""
-    if len(axis["labels"]) < 2:
+def describe_calendar_axis(values):
+    """Sort calendar instants at full precision before converting them for Plotly."""
+    parsed = [_time_coordinate(coordinate_identity(value)) for value in values]
+    if len(parsed) < 2 or None in parsed:
         return None
-    instants = []
-    utc = False
-    for key in coordinate_keys(axis):
-        parsed = _time_coordinate(key)
-        if parsed is None:
-            return None
-        instant, aware = parsed
-        if instants and (instant <= instants[-1] or aware != utc):
-            return None
-        instants.append(instant)
-        utc = aware
+    order = sorted(range(len(parsed)), key=parsed.__getitem__)
+    instants, awareness = zip(*(parsed[index] for index in order), strict=True)
+    if len(set(instants)) != len(instants) or len(set(awareness)) != 1:
+        return None
     millisecond = _DURATION_UNITS["ms"]
     if all(instant % millisecond == 0 for instant in instants):
-        return {"x": [instant // millisecond for instant in instants], "scale": "date", "utc": utc}
+        return {
+            "x": [instant // millisecond for instant in instants],
+            "scale": "date",
+            "utc": awareness[0],
+            "rows": order,
+        }
     # Subtract the origin at full precision before converting to browser numbers.
     elapsed = [(instant - instants[0]) / _ATTOSECONDS for instant in instants]
     if all(first < second for first, second in pairwise(elapsed)):
-        return {"x": elapsed, "scale": "elapsed"}
+        return {"x": elapsed, "scale": "elapsed", "rows": order}
     # A long span with tiny gaps can exceed the precision of a linear axis.
-    return {"x": list(range(len(instants))), "scale": "order"}
+    return {"x": list(range(len(instants))), "scale": "order", "rows": order}
 
 
 def coordinates_match(left, right):

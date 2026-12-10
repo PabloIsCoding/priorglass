@@ -3,6 +3,7 @@ import re
 
 import arviz as az
 import numpy as np
+import pandas as pd
 import pymc as pm
 import pytensor.tensor as pt
 import pytest
@@ -96,9 +97,10 @@ def test_ode_paths_with_species_labels_supplied_only_by_caller(
     if not show_paths:
         assert "time" not in group
         return
-    assert group["time"]["x"] == times
+    time = group["time"]["choices"][group["time"]["default"]]
+    assert time["x"] == times
     for species, expected in enumerate(([11, 22, 33], [2, 4, 8])):
-        assert [group["values"][row * 2 + species][0] for row in group["time"]["rows"]] == expected
+        assert [group["values"][row * 2 + species][0] for row in time["rows"]] == expected
 
 
 @pytest.mark.parametrize("named_predictor", [False, True])
@@ -1477,3 +1479,302 @@ def test_distribution_equations_preserve_expanded_parameters_when_ranks_tie(tmp_
                     "options": {"order": ["x", 0]},
                 },
             }
+
+
+def test_data_clock_follows_typed_row_labels_and_export_limits(tmp_path):
+    visits = ["third", "first", "second"]
+    sites = ["North", "South", "West"]
+    readings = np.arange(9, dtype=float).reshape(3, 3)
+    with pm.Model(coords={"visit": visits, "site": sites}) as model:
+        pm.Data("yearfraction", [0.75, 0.0, 0.125], dims="visit")
+        level = pm.Normal("level", dims=("visit", "site"))
+        pm.Normal("reading", level, 1, observed=readings, dims=("visit", "site"))
+    draws = xr.Dataset(
+        {"level": (("chain", "draw", "visit", "site"), readings[None, None])},
+        coords={"visit": visits, "site": sites},
+    )
+    posterior = draws.isel(visit=[2, 0, 1], site=[2, 0, 1]).transpose(
+        "chain", "site", "draw", "visit"
+    )
+    idata = az.InferenceData(prior=draws, posterior=posterior)
+    declarations = {"visit": {"data": "yearfraction", "label": "Follow-up", "unit": "years"}}
+
+    def export(include=True, **kwargs):
+        path = export_html(
+            model,
+            tmp_path / "clock.html",
+            idata=idata,
+            time_axes=declarations,
+            include_observed_points=include,
+            **kwargs,
+        )
+        report = payload(path.read_text())
+        return report, {node["name"]: node for node in report["nodes"]}
+
+    report, nodes = export()
+    observed = nodes["reading"]["time_values"]
+    for group in [observed, *report["draws"][nodes["level"]["id"]].values()]:
+        time = group["time"]
+        clock = time["choices"][time["default"]]
+        assert clock["x"] == [0, 0.125, 0.75]
+        assert clock["label"] == "Follow-up (years)"
+        site = group["axes"][1]["labels"].index("South")
+        values = [group["values"][row * 3 + site][0] for row in clock["rows"]]
+        assert values == [4, 7, 1]
+
+    bad = posterior.assign_coords(yearfraction=("visit", [0.125, 0.75, 100.0]))
+    for saved in [bad, posterior.assign_coords(visit=["second", "unknown", "first"])]:
+        idata.posterior = saved
+        report, nodes = export()
+        assert "time" not in report["draws"][nodes["level"]["id"]]["posterior"]
+
+    for options in ({"include": False}, {"max_values": 0}):
+        report, nodes = export(**options)
+        assert all("time_values" not in node for node in nodes.values())
+        assert all("time" not in group for group in report["draws"][nodes["level"]["id"]].values())
+    report, nodes = export(max_draws=0)
+    assert "draws" not in report
+    assert "time_values" in nodes["reading"]
+
+
+@pytest.mark.parametrize(
+    ("clock", "settings", "error"),
+    [
+        ([0, 0, 1], {"visit": {"data": "clock"}}, "unique"),
+        ([0, 1, np.inf], {"visit": {"data": "clock"}}, "finite"),
+        ([0, 1, 2], {"other": {"data": "clock"}}, "data vector"),
+        ([0, 1, 2], {"typo": {}}, "unknown"),
+    ],
+)
+def test_invalid_time_axis_declarations(tmp_path, clock, settings, error):
+    with pm.Model(coords={"visit": range(3), "other": range(3)}) as model:
+        pm.Data("clock", clock, dims="visit")
+    with pytest.raises(ValueError, match=rf"time_axes.*{error}"):
+        export_html(model, tmp_path / "invalid.html", time_axes=settings)
+
+
+def test_time_axis_priority_and_saved_metadata(tmp_path):
+    dates = ["2026-03-01", "2026-02-01"]
+    with pm.Model(coords={"date": dates, "year": [2026, 2027], "visit": [0.125, 0.75]}) as model:
+        pm.Data("table", [[1, np.inf], [3, 4]], dims=("date", "year"))
+        pm.Normal("level", dims="visit")
+    dataset = xr.Dataset(
+        {"level": (("chain", "draw", "visit"), [[[6, 9]]])},
+        coords={"yearfraction": ("visit", [0.125, 0.75], {"axis": "T", "units": "years"})},
+    )
+    idata = az.InferenceData(posterior=dataset)
+
+    def report(time_axes=None):
+        path = export_html(
+            model,
+            tmp_path / "axes.html",
+            include_observed_points=True,
+            time_axes=time_axes,
+            idata=idata,
+        )
+        data = payload(path.read_text())
+        nodes = {node["name"]: node for node in data["nodes"]}
+        table = nodes["table"]["time_values"]
+        assert table["values"] == [[1], [None], [3], [4]]
+        return table["time"], data["draws"][nodes["level"]["id"]]["posterior"]["time"]
+
+    table, saved = report()
+    assert table["default"] is None
+    assert [(choice["axis"], choice["rows"]) for choice in table["choices"]] == [
+        ("date", [1, 0]),
+        ("year", [0, 1]),
+    ]
+    assert saved["choices"][saved["default"]]["label"] == "yearfraction (years)"
+    for option in ({"date": False}, {"year": {}}):
+        table, _ = report(option)
+        assert table["choices"][table["default"]]["axis"] == "year"
+
+
+def test_calendar_duplicates_and_unlabeled_random_walk_steps(tmp_path):
+    dates = ["2026-01-01T01:00+01:00", "2026-01-01T00:00Z"]
+    with pm.Model(coords={"stamp": dates}) as model:
+        pm.Data("observed_data", [2, 3], dims="stamp")
+        pm.GaussianRandomWalk("walk", steps=2, init_dist=pm.Normal.dist())
+    idata = az.from_dict(prior={"walk": [[[4, 5, 6]]]})
+    report = payload(
+        export_html(
+            model,
+            tmp_path / "walk.html",
+            idata=idata,
+            include_observed_points=True,
+        ).read_text()
+    )
+    nodes = {node["name"]: node for node in report["nodes"]}
+    assert "time_values" not in nodes["observed_data"]
+    time = report["draws"][nodes["walk"]["id"]]["prior"]["time"]
+    assert time["choices"][time["default"]]["label"] == "Time step"
+    assert time["choices"][time["default"]]["x"] == [0, 1, 2]
+
+
+def test_time_export_preserves_finite_draws_when_some_are_missing(tmp_path):
+    with pm.Model(coords={"time": [0.0, 0.5]}) as model:
+        pm.Normal("level", dims="time")
+    idata = az.from_dict(
+        posterior={"level": [[[1.0, 2.0], [3.0, np.nan], [5.0, 7.0]]]},
+        coords=model.coords,
+        dims={"level": ["time"]},
+    )
+    report = payload(export_html(model, tmp_path / "forest.html", idata=idata).read_text())
+    posterior = report["draws"][report["nodes"][0]["id"]]["posterior"]
+    assert posterior["values"] == [[1, 3, 5], [2, None, 7]]
+    time = posterior["time"]
+    assert time["choices"][time["default"]]["x"] == [0.0, 0.5]
+
+
+@pytest.mark.parametrize(
+    "include,limit,changed,expected",
+    [
+        (False, 50, False, False),
+        (True, 0, False, False),
+        (True, 50, False, True),
+        (True, 50, True, False),
+    ],
+)
+def test_marked_data_clock_requires_permitted_aligned_rows(
+    tmp_path, include, limit, changed, expected
+):
+    rows = ["a", "b", "c"]
+    times = [10.25, 10.75, 11.0]
+    with pm.Model(coords={"row": rows}) as model:
+        pm.Data("measured_time", times, dims="row")
+        pm.Normal("level", dims="row")
+    saved = xr.Dataset(
+        {"level": (("chain", "draw", "row"), [[[1.0, 2.0, 3.0]]])},
+        coords={"row": rows, "measured_time": ("row", times, {"axis": "T"})},
+    )
+    idata = az.InferenceData(
+        posterior=saved,
+        constant_data=xr.Dataset({"measured_time": ("row", times)}, coords={"row": rows}),
+    )
+    if changed:
+        model.set_data("measured_time", [20.0, 30.0, 40.0])
+    path = export_html(
+        model,
+        tmp_path / "private-clock.html",
+        idata=idata,
+        include_observed_points=include,
+        max_values=limit,
+    )
+    report = payload(path.read_text())
+    node = next(node for node in report["nodes"] if node["name"] == "level")
+    posterior = report["draws"][node["id"]]["posterior"]
+    choices = posterior.get("time", {}).get("choices", [])
+    assert any(choice["x"] == times for choice in choices) is expected
+
+
+def test_marked_timezone_coordinate_preserves_calendar_time(tmp_path):
+    rows = ["a", "b"]
+    stamps = pd.date_range("2026-01-01", periods=2, tz="Europe/Madrid").as_unit("ns")
+    with pm.Model(coords={"row": rows}) as model:
+        pm.Normal("level", dims="row")
+    saved = xr.Dataset(
+        {"level": (("chain", "draw", "row"), [[[1.0, 2.0]]])},
+        coords={"row": rows, "timestamp": ("row", stamps, {"axis": "T"})},
+    )
+    path = export_html(model, tmp_path / "calendar.html", idata=az.InferenceData(posterior=saved))
+    report = payload(path.read_text())
+    axes = report["draws"][report["nodes"][0]["id"]]["posterior"]["time"]
+    choice = axes["choices"][axes["default"]]
+    assert choice["scale"] == "date"
+    assert choice["x"] == [stamp.value // 1_000_000 for stamp in stamps]
+    assert choice["utc"]
+    assert choice["labels"] == [str(stamp) for stamp in stamps]
+
+
+def test_observed_walk_without_named_dimensions_opens_on_steps(tmp_path):
+    with pm.Model() as model:
+        pm.GaussianRandomWalk("reading", observed=[2.0, 5.0, 4.0], init_dist=pm.Normal.dist())
+    path = export_html(model, tmp_path / "observed-walk.html", include_observed_points=True)
+    recorded = payload(path.read_text())["nodes"][0]["time_values"]
+    axes = recorded["time"]
+    choice = axes["choices"][axes["default"]]
+    assert choice["x"] == [0, 1, 2]
+    assert choice["label"] == "Time step"
+    assert recorded["values"] == [[2], [5], [4]]
+
+
+@pytest.mark.parametrize(
+    "values,dims,expected",
+    [
+        ([2.0, np.nan, 3.0], ("time",), [2, None, 3]),
+        ([[2.0, 1.0], [np.nan, 4.0], [3.0, np.nan]], ("time", "site"), [2, 1, None, 4, 3, None]),
+    ],
+)
+def test_time_plot_keeps_gap_in_imputed_observations(tmp_path, values, dims, expected):
+    with pm.Model(coords={"time": [0.0, 0.125, 0.75], "site": ["North", "South"]}) as model:
+        pm.Normal("reading", observed=values, dims=dims)
+    path = export_html(model, tmp_path / "missing-reading.html", include_observed_points=True)
+    report = payload(path.read_text())
+    observed = next(node for node in report["nodes"] if node["role"] == "Observed")
+    recorded = observed["time_values"]
+    axes = recorded["time"]
+    assert axes["choices"][axes["default"]]["x"] == [0.0, 0.125, 0.75]
+    assert recorded["values"] == [[value] for value in expected]
+
+
+def test_solver_grid_requires_matching_declared_state_labels(tmp_path):
+    visits = ["baseline", "early", "late"]
+    solver = DifferentialEquation(
+        lambda y, t, p: p[0] * y, [0.0, 0.125, 0.75], n_states=2, n_theta=1
+    )
+    with pm.Model(coords={"visit": visits, "species": ["Hare", "Lynx"]}) as model:
+        rate = pm.Normal("rate")
+        pm.Deterministic("trajectory", solver([1.0, 2.0], [rate]), dims=("visit", "species"))
+    draws = az.from_dict(
+        posterior={"trajectory": [[[[2, 4], [3, 5], [4, 6]]]]},
+        coords={"visit": visits, "species": ["Lynx", "Otter"]},
+        dims={"trajectory": ["visit", "species"]},
+    )
+    path = export_html(model, tmp_path / "mismatched-states.html", idata=draws)
+    report = payload(path.read_text())
+    node = next(node for node in report["nodes"] if node["name"] == "trajectory")
+    posterior = report["draws"][node["id"]]["posterior"]
+    assert posterior["axes"][1]["labels"] == ["Lynx", "Otter"]
+    assert "time" not in posterior
+
+
+def test_observed_times_survive_use_in_an_unrelated_masked_deterministic(tmp_path):
+    with pm.Model(coords={"time": [4, 8], "year": [1900, 1910, 1920]}) as model:
+        reading = pm.Normal("reading", observed=[12.0, 14.0], dims="time")
+        forecast = pm.Normal("forecast", shape=1)
+        measured = np.array([True, False, True])
+        combined = pt.set_subtensor(pt.zeros(3)[~measured], forecast)
+        pm.Deterministic("projection", pt.set_subtensor(combined[measured], reading), dims="year")
+    path = export_html(model, tmp_path / "projection.html", include_observed_points=True)
+    node = next(node for node in payload(path.read_text())["nodes"] if node["name"] == "reading")
+    recorded = node["time_values"]
+    time = recorded["time"]
+    assert time["choices"][time["default"]]["x"] == [4, 8]
+    assert recorded["values"] == [[12], [14]]
+
+
+@pytest.mark.parametrize(
+    ("time_axes", "axis_label"),
+    [(None, "followup (years)"), ({"step": {"label": "Follow-up"}}, "Follow-up (years)")],
+)
+def test_walk_uses_marked_saved_times_before_ordinal_fallback(tmp_path, time_axes, axis_label):
+    with pm.Model() as model:
+        model.add_coord("step", length=3)
+        pm.GaussianRandomWalk("level", dims="step", init_dist=pm.Normal.dist())
+    saved = xr.Dataset(
+        {"level": (("chain", "draw", "step"), [[[4.0, 2.0, 3.0]]])},
+        coords={"followup": ("step", [0.75, 0.0, 0.125], {"axis": "T", "units": "years"})},
+    )
+    path = export_html(
+        model,
+        tmp_path / "walk-clock.html",
+        idata=az.InferenceData(prior=saved),
+        time_axes=time_axes,
+    )
+    report = payload(path.read_text())
+    group = report["draws"][report["nodes"][0]["id"]]["prior"]
+    time = group["time"]
+    choice = time["choices"][time["default"]]
+    assert choice["x"] == [0.0, 0.125, 0.75]
+    assert choice["label"] == axis_label
+    assert [group["values"][row][0] for row in choice["rows"]] == [2.0, 3.0, 4.0]

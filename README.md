@@ -53,7 +53,7 @@ Click a variable to see a histogram of its posterior or prior draws. If both are
 
 Select **Compare prior and posterior** to see both on the same density or probability axis. The comparison uses the model's prior curve when available and prior draws otherwise. Switching views keeps a selected coordinate when the dimension and label identify it in both views. If a label occurs twice, you can inspect either saved row within each source. A comparison that depends on distinguishing those rows is unavailable.
 
-Grouped coefficients open with a forest plot of posterior medians and 94% highest-density intervals. Select a point to see that group's histogram. The group index node shows observation counts by label, and the selection carries across the coefficient and relationship views. Other labeled one-dimensional parameters may offer **Open forest plot**. The exporter computes each interval from the full supplied posterior, independently of the histogram's draw limit. One-dimensional draws with ordered date coordinates offer a time path view with up to 20 retained draws.
+Grouped coefficients open with a forest plot of posterior medians and 94% highest-density intervals. Select a point to see that group's histogram. The group index node shows observation counts by label, and the selection carries across the coefficient and relationship views. Other labeled one-dimensional parameters may offer **Open forest plot**. The exporter computes each interval from the full supplied posterior, independently of the histogram's draw limit.
 
 `max_draws` defaults to 500 per variable, group, and coordinate. When a group has more samples, the exporter takes evenly spaced draws across the flattened chains. Use zero to omit draws from the HTML.
 
@@ -62,6 +62,28 @@ The example below writes `reports/fitted_regression.html`. Open `beta`, select `
 ```sh
 uv run python examples/fitted_regression.py
 ```
+
+### Time series
+
+The inspector opens on **Over time** when it can identify a single time axis. It recognizes dates, durations, solver time grids, random-walk steps, and numeric coordinates on declared dimensions such as `time`, `year`, and `elapsed_time`. Use **Plot over…** to choose a coordinate when the report has multiple plausible axes or a numeric coordinate with a neutral name. Use **At one coordinate** to see a draw histogram or compare prior and posterior distributions.
+
+Up to six series open together. Each checkbox controls all lines for its series, and the report remembers checkbox choices when you switch fitting views. Larger collections start with one series and offer a search field. Each line uses one retained draw across the full time axis. The plot shows up to 20 paths for a single series, or up to three shared draws across multiple series. If a checked series is empty in every shared draw, the plot shows one additional retained draw for that series and marks it with a dashed line or open markers.
+
+To mark a model dimension containing fractional years, pass `time_axes` when you export. The plot uses the actual numeric spacing.
+
+```python
+export_html(
+    model,
+    "model.html",
+    idata=idata,
+    time_axes={"visit": {"label": "Time since baseline", "unit": "years"}},
+    include_observed_points=True,
+)
+```
+
+When `visit` contains IDs and the times are in a one-dimensional `pm.Data` variable on `visit`, add `"data": "yearfraction"` to its settings. Set a dimension's entry to `False` to skip automatic selection. Recorded observations, data values, and data-backed clocks require `include_observed_points=True` and a positive `max_values`. Open **All values** for the aggregate histogram and statistics.
+
+Run `uv run python examples/time_series.py` and open `reports/fractional_years.html`. Open `level` to compare supplied paths for North and South and `reading` to compare the recorded series.
 
 ### Relationship plots
 
@@ -118,7 +140,7 @@ In **Measurement error in marriage and divorce rates**, open `mar_obs` and `div_
 
 In **Spatial tool counts**, open `g` to see how squared distances set the covariance of the latent society effects. Open the relationship on `log_rate` and choose **Reef** to see the log rate across log population for the supplied draws. Open `total_tools` to see how the log rate becomes the Poisson mean. In **Marginal Gaussian process regression**, open `y` to see the training function integrated into the Matérn 5/2 covariance, with observation noise on the diagonal.
 
-In **Black-box likelihood**, open `likelihood` to see the observed summary and the inputs to the external NumPy calculation. Open `m` and `c` for their model priors. In **Lotka–Volterra predator–prey model**, open `Y_obs` for the recorded counts. Follow its mean into `trajectory`, then choose **Open time paths** and select **Hare** or **Lynx** to see the supplied draws on the solver's time grid.
+In **Black-box likelihood**, open `likelihood` to see the observed summary and the inputs to the external NumPy calculation. Open `m` and `c` for their model priors. In **Lotka–Volterra predator–prey model**, open `Y_obs` for the two recorded series. Follow its mean into `trajectory` to see the supplied draws on the solver's time grid. Toggle **Hare** or **Lynx** to follow one species. In **Stochastic volatility**, compare the prior paths on `volatility` and `exp_volatility` with the recorded series on `returns`.
 
 ## Development
 

@@ -541,7 +541,8 @@ def check_report(key, payload, observations, idata, limit):
         else:
             saved = idata.posterior["trajectory"].sortby("time")
             group = draws("trajectory", "posterior")
-            time = group["time"]
+            options = group["time"]
+            time = options["choices"][options["default"]]
             np.testing.assert_array_equal(time["x"], saved["time"])
             assert time["scale"] == "numeric"
             assert group["axes"][1]["labels"] == list(saved["species"].values)
@@ -551,9 +552,13 @@ def check_report(key, payload, observations, idata, limit):
                     [group["values"][row * 2 + index] for row in time["rows"]], expected
                 )
             verified(
-                "Open time paths on trajectory and select Hare and Lynx. Each line shows a "
-                "supplied posterior trajectory in chronological order."
+                "Open trajectory to see Hare and Lynx together and toggle either species. "
+                "Each line shows a supplied posterior trajectory in chronological order."
             )
+        recorded = nodes["Y_obs"]["time_values"]
+        time = recorded["time"]["choices"][recorded["time"]["default"]]
+        np.testing.assert_array_equal(time["x"], [0, 0.5, 1.25, 2])
+        np.testing.assert_array_equal(np.array(recorded["values"]).reshape(4, 2), observations)
     else:
         edge_set(
             {
@@ -576,11 +581,13 @@ def check_report(key, payload, observations, idata, limit):
             np.exp(draws("volatility", "prior")["values"]),
         )
         observed_summary(nodes["returns"], observations)
+        recorded = nodes["returns"]["time_values"]
+        np.testing.assert_array_equal(np.array(recorded["values"]).ravel(), observations)
         assert not relationships.get("targets")
         verified(
-            "Open time paths on volatility for prior log-volatility draws, then on "
+            "Open volatility for prior log-volatility paths, then open "
             "exp_volatility for those same draws on the Student-t scale. Each line is "
-            "one draw across all dates. Open returns for the observed histogram and likelihood."
+            "one draw across all dates. Open returns for the observed series and likelihood."
         )
         parameters = nodes["volatility"]["distribution"]["parameters"]
         assert [(parameter["name"], parameter["expression"]) for parameter in parameters] == [
