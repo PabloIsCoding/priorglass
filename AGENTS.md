@@ -17,7 +17,7 @@ One AI model handles planning milestones and reviewing their implementation, whi
 - Designer/reviewer. Define what the user should be able to see or do. At review, verify that outcome and explain what passes or needs fixing and add tests that the implementer will need to pass.
 - When a milestone passes review, add a short entry explaining what shipped and why in the [project history](ROADMAP.md#project-history). Commit when requested.
 
-When the user says **review and fix** for a milestone, coordinate the following loop in the current checkout. A request for review alone still ends with the findings.
+When the user says **develop milestone**, coordinate the following loop in the current checkout. A request for review alone still ends with the findings.
 
 1. If there are open review findings for this milestone in the thread, hand them and their regression tests directly to Sol. Otherwise start with an Astra review.
 2. Delegate implementation and fixes to GPT-6.2 Sol (`gpt-6.2-sol`) and review to GPT-6.2 Astra (`gpt-6.2-astra`). For both roles, explicitly set `reasoning_effort` to `high` when spawning the agent unless the user requests a different level. Give each agent the milestone, its acceptance criteria, and the previous handoff. Run one agent at a time so the reviewer sees the completed changes.

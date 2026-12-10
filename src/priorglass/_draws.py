@@ -192,7 +192,9 @@ def select_draws(draws, axes, limit):
     return total, selected.transpose(sample_dim, *axes).values
 
 
-def _draw_payload(draws, axes, limit, describe_axis, time_axes, node, publication):
+def _draw_payload(
+    draws, axes, limit, describe_axis, time_axes, node, publication, probability_event
+):
     if axes is None:
         return None
     selection = select_draws(draws, axes, limit)
@@ -205,6 +207,14 @@ def _draw_payload(draws, axes, limit, describe_axis, time_axes, node, publicatio
 
     descriptors = []
     for dim, saved in axes.items():
+        storage_order = list(range(draws.sizes[dim]))
+        order = (
+            {"model_order": saved.model_rows}
+            if saved.position is not None
+            and saved.model_rows is not None
+            and saved.model_rows != storage_order
+            else {}
+        )
         labels = saved.labels if saved.labels is not None else range(draws.sizes[dim])
         if not publication.allows("coordinate_labels", dim):
             if saved.position is not None and saved.model_rows is not None:
@@ -212,9 +222,9 @@ def _draw_payload(draws, axes, limit, describe_axis, time_axes, node, publicatio
                 axis = describe_axis(labels)
             else:
                 axis = {"labels": list(map(str, range(len(labels)))), "keys": [None] * len(labels)}
-            descriptors.append({"position": saved.position, "name": str(dim), **axis})
+            descriptors.append({"position": saved.position, "name": str(dim), **order, **axis})
             continue
-        axis = {"position": saved.position, "name": str(dim), **describe_axis(labels)}
+        axis = {"position": saved.position, "name": str(dim), **order, **describe_axis(labels)}
         if saved.labels is None:
             axis["saved_keys"] = None
         if not saved.has_model_labels:
@@ -233,6 +243,19 @@ def _draw_payload(draws, axes, limit, describe_axis, time_axes, node, publicatio
                 axis["keys"] = model_keys
         descriptors.append(axis)
     payload = {"total": total, "axes": descriptors, "values": nullable_values(numeric, valid)}
+    category = None
+    if probability_event:
+        category = next(
+            (index for index, saved in enumerate(axes.values()) if saved.position == len(axes) - 1),
+            None,
+        )
+        if category is not None:
+            payload["probability_axis"] = category
+            if all(
+                saved.position is not None and saved.model_rows is not None
+                for saved in axes.values()
+            ):
+                payload["opening"] = "probabilities"
     if (
         axes
         and valid.any()
@@ -243,21 +266,17 @@ def _draw_payload(draws, axes, limit, describe_axis, time_axes, node, publicatio
                 [(saved.labels, saved.model_rows) for saved in axes.values()],
                 samples.shape[1:],
                 draws,
+                exclude=category,
             )
         )
         is not None
     ):
         payload["time"] = time
-        for axis, saved in zip(descriptors, axes.values(), strict=True):
-            if saved.model_rows is not None and saved.model_rows != list(
-                range(len(axis["labels"]))
-            ):
-                axis["model_order"] = saved.model_rows
     return payload
 
 
 def describe_draws(
-    nodes, inference_groups, max_draws, alignment, describe_axis, time_axes, publication
+    nodes, inference_groups, max_draws, alignment, describe_axis, time_axes, publication, events
 ):
     limit = operator.index(max_draws)
     if limit < 0:
@@ -282,13 +301,49 @@ def describe_draws(
                 time_axes,
                 node,
                 publication,
+                node["id"] in events,
             )
             if payload is not None:
                 results.setdefault(node["id"], {})[group] = payload
     return results
 
 
-def describe_forests(nodes, draws, inference_groups, group_summaries):
+def _credible_interval(raw):
+    numeric, valid = numeric_values(raw)
+    values = numeric[valid]
+    if values.size < 2:
+        return None
+    with np.errstate(over="ignore"):
+        low, high = hdi(values, prob=_FOREST_PROBABILITY)
+        median = np.median(values)
+    if np.isfinite(median):
+        return {"lower": float(low), "median": float(median), "upper": float(high)}
+    return None
+
+
+def _describe_group_matrix(node, posterior, dataset, group_summaries, alignment):
+    groups = [
+        group_id
+        for group_id, group in group_summaries.items()
+        if node["id"] in group.get("matrices", ())
+    ]
+    if len(groups) != 1 or posterior.get("probability_axis") is not None:
+        return
+    axes = alignment.axes(dataset, node)
+    if any(axis.position is None or axis.model_rows is None for axis in axes.values()):
+        return
+    comparison = {"group": groups[0]}
+    if len(posterior["values"][0]) > 1:
+        full = dataset[node["name"]].transpose("chain", "draw", *axes).values
+        rows = [_credible_interval(raw) for raw in full.reshape(posterior["total"], -1).T]
+        if not any(rows):
+            return
+        comparison.update(probability=_FOREST_PROBABILITY, rows=rows)
+    posterior["group_comparison"] = comparison
+    posterior["opening"] = "group_coefficients"
+
+
+def describe_forests(nodes, draws, inference_groups, group_summaries, alignment):
     """Add coordinate summaries from the full supplied posterior."""
     dataset = inference_groups.get("posterior")
     if not draws or dataset is None:
@@ -296,7 +351,11 @@ def describe_forests(nodes, draws, inference_groups, group_summaries):
     observed_dims = {dim for node in nodes if node["role"] == "Observed" for dim in node["dims"]}
     for node in nodes:
         posterior = draws.get(node["id"], {}).get("posterior")
-        if not posterior or len(posterior["axes"]) != 1 or posterior["total"] < 2:
+        if not posterior:
+            continue
+        if len(posterior["axes"]) == 2:
+            _describe_group_matrix(node, posterior, dataset, group_summaries, alignment)
+        if len(posterior["axes"]) != 1 or posterior["total"] < 2:
             continue
         axis = posterior["axes"][0]
         dim = axis["name"]
@@ -319,30 +378,24 @@ def describe_forests(nodes, draws, inference_groups, group_summaries):
         if group_id is None and (axis.get("saved_keys", ()) is None or dim in observed_dims):
             continue
         group = group_summaries.get(group_id)
-        order = coordinate_keys(group) if group is not None else labels
+        order = (
+            coordinate_keys(group)
+            if group is not None
+            else [labels[index] for index in axis.get("model_order", range(len(labels)))]
+        )
         rows = []
         for label in order:
             index = positions[label]
             raw = samples.isel({dim: index}).values.reshape(-1)
-            numeric, valid = numeric_values(raw)
-            values = numeric[valid]
-            if values.size < 2:
-                continue
-            with np.errstate(over="ignore"):
-                low, high = hdi(values, prob=_FOREST_PROBABILITY)
-                median = np.median(values)
-            if np.isfinite(median):
-                rows.append(
-                    {
-                        "index": index,
-                        "lower": float(low),
-                        "median": float(median),
-                        "upper": float(high),
-                    }
-                )
+            if interval := _credible_interval(raw):
+                rows.append({"index": index, **interval})
         if len(rows) >= 2:
             posterior["forest"] = {
                 "probability": _FOREST_PROBABILITY,
                 "group": group_id,
                 "rows": rows,
             }
+            if posterior.get("probability_axis") is None and (
+                group_id is not None or len(labels) <= 12
+            ):
+                posterior["opening"] = "forest"

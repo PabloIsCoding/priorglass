@@ -20,7 +20,7 @@ function showGroupCounts(groupId, group) {
   });
 }
 
-function showForest(node, posterior, selectCoordinate) {
+function showForest(node, posterior, selectCoordinate, initiallyOpen) {
   const { probability, group, rows } = posterior.forest;
   const interval = Math.round(probability * 100) + "% HDI";
   const { name, labels } = posterior.axes[0];
@@ -86,7 +86,7 @@ function showForest(node, posterior, selectCoordinate) {
     });
   }
 
-  if (group === null) {
+  if (!initiallyOpen) {
     const fold = append(panel, "details");
     append(fold, "summary", "Open forest plot");
     fold.addEventListener("toggle", () => {
@@ -102,6 +102,104 @@ function showForest(node, posterior, selectCoordinate) {
   };
 }
 
+function showGroupedCoefficients(groups, selection, state, changeSource, inspect, showExact) {
+  const { axes, values, group_comparison: comparison, total } = groups.posterior;
+  const [group, coefficient] = axes;
+  const groupLabels = coordinateLabels(group);
+  const coefficientLabels = coordinateLabels(coefficient);
+  const retained = values[0].length;
+  const panel = section("Posterior by group and " + coefficient.name);
+  panel.classList.add("coefficient-comparison");
+  overviewSource(panel, groups, "posterior", changeSource);
+  const controls = append(panel, "div", undefined, "draw-coordinates");
+  const selectedGroups = rangePicker(controls, group.name + " range", axisOrder(group),
+    groupLabels, 12, state, "groupRange", selection.index(group), render);
+  const selectedCoefficients = rangePicker(controls, coefficient.name + " range", axisOrder(coefficient),
+    coefficientLabels, 4, state, "coefficientRange", selection.index(coefficient), render);
+  const interval = comparison.rows ? Math.round(comparison.probability * 100) + "% HDI" : null;
+  append(panel, "p", interval ? "Medians and " + interval + " from the full supplied posterior."
+    : "Posterior draw 1 of " + retained + " retained", "draw-overview-status");
+  if (!interval && total !== retained) append(panel, "p", total + " supplied draws", "muted");
+  const plots = append(panel, "div");
+  const exact = append(panel, "button", "Exact values", "draw-detail-link");
+  exact.type = "button";
+  exact.addEventListener("click", showExact);
+
+  function render() {
+    for (const chart of plots.querySelectorAll(".js-plotly-plot")) Plotly.purge(chart);
+    plots.replaceChildren();
+    const displayedGroups = selectedGroups();
+    const tickvals = displayedGroups.map((_, index) => index);
+    for (const coefficientIndex of selectedCoefficients()) {
+      const wrapper = append(plots, "div", undefined, "coefficient-panel");
+      const label = coefficientLabels[coefficientIndex];
+      append(wrapper, "h4", label);
+      const chart = append(wrapper, "div", undefined, "plot coefficient-plot");
+      chart.style.height = Math.max(130, displayedGroups.length * 22 + 60) + "px";
+      const offsets = displayedGroups.map(index => index * coefficient.labels.length + coefficientIndex);
+      const summaries = comparison.rows && offsets.map(offset => comparison.rows[offset]);
+      const points = summaries ? summaries.map(row => row?.median ?? null) : offsets.map(offset => values[offset][0]);
+      const traces = summaries ? [{
+        type: "scatter", mode: "lines", hoverinfo: "skip",
+        x: summaries.flatMap(row => [row?.lower ?? null, row?.upper ?? null, null]),
+        y: tickvals.flatMap(index => [index, index, null]),
+        line: { color: colors.Free, width: 2 },
+      }] : [];
+      traces.push({
+        type: "scatter", mode: "markers", x: points, y: tickvals,
+        customdata: displayedGroups.map(index => plotLabel(groupLabels[index])),
+        hovertemplate: "%{customdata}<br>" + (interval ? "Median " : "") + "%{x}<extra></extra>",
+        marker: { size: 9, color: displayedGroups.map(index =>
+          index === selection.index(group, -1) ? colors.Observed : colors.Free) },
+      });
+      Plotly.react(chart, traces, {
+        showlegend: false, margin: { t: 8, r: 12, b: 35, l: 15 },
+        xaxis: { fixedrange: true, automargin: true },
+        yaxis: { tickvals, ticktext: displayedGroups.map(index => plotLabel(groupLabels[index])),
+          range: [displayedGroups.length - 0.5, -0.5], fixedrange: true, automargin: true },
+      }, chartConfig);
+      chart.on("plotly_click", event => {
+        const point = event.points[0];
+        if (point?.curveNumber !== traces.length - 1) return;
+        selection.set(axes, 0, displayedGroups[point.pointNumber]);
+        selection.set(axes, 1, coefficientIndex);
+        inspect("posterior");
+      });
+    }
+  }
+  render();
+}
+
+function showCategoryTotals(totals, state) {
+  const { name, labels, counts } = totals;
+  const panel = section("Observed counts by " + name);
+  const displayLabels = coordinateLabels(totals);
+  const selected = rangePicker(panel, "Category range", counts.map((_, index) => index),
+    displayLabels, 12, state, "range", 0, render);
+  const chart = append(panel, "div", undefined, "plot category-count-plot");
+  const exact = append(panel, "details");
+  append(exact, "summary", "Exact values");
+  const values = append(exact, "div");
+  function render() {
+    const indices = selected();
+    const x = indices.map(index => plotLabel(displayLabels[index]));
+    Plotly.react(chart, [{
+      type: "bar", x, y: indices.map(index => counts[index]),
+      marker: { color: colors.Observed }, hovertemplate: "%{x}<br>Count %{y}<extra></extra>",
+    }], {
+      margin: { t: 10, r: 12, b: 45, l: 45 },
+      xaxis: { type: "category", categoryorder: "array", categoryarray: x,
+        title: { text: plotLabel(name) }, fixedrange: true, automargin: true },
+      yaxis: { title: { text: "Count" }, rangemode: "tozero", fixedrange: true, automargin: true },
+    }, chartConfig);
+    values.replaceChildren();
+    description(values, indices.map(index => [labels[index], counts[index].toLocaleString()]), "summary-stats");
+  }
+  exact.open = Boolean(state.exact);
+  exact.addEventListener("toggle", () => { state.exact = exact.open; });
+  render();
+}
+
 const timeSeriesColors = ["#005fcc", "#aa4100", "#087446", "#6e35a6", "#9d285d", "#246c82"];
 
 function timeSeriesColor(index) {
@@ -112,12 +210,7 @@ function timeSeriesColor(index) {
 }
 
 function timeSeries(group, axisIndex, rows) {
-  const strides = new Array(group.axes.length);
-  let stride = 1;
-  for (let i = strides.length - 1; i >= 0; i--) {
-    strides[i] = stride;
-    stride *= group.axes[i].labels.length;
-  }
+  const strides = arrayStrides(group.axes);
   let series = [{ base: 0, labels: [], keys: [] }];
   group.axes.forEach((axis, i) => {
     if (i === axisIndex) return;
@@ -185,7 +278,7 @@ function timeDrawIndices(values, series) {
   return [...new Set([...selected, ...spaced])].slice(0, count).sort((a, b) => a - b);
 }
 
-function showTimePlot(node, draws, state, grouped) {
+function showTimePlot(node, draws, state, activeSource, showCategoriesAtTime) {
   const groups = node.time_values ? { recorded: node.time_values } : draws;
   const sources = Object.keys(groups).filter(key => groups[key].time);
   if (!sources.length) return null;
@@ -197,8 +290,9 @@ function showTimePlot(node, draws, state, grouped) {
   const panel = section("Over time");
   const source = drawSelector(panel, "Path source", sources.map(key => titles[key]));
   source.parentElement.hidden = sources.length < 2;
-  const defaultAxis = ({ time }) => grouped && !time.explicit ? null : time.default;
-  const preferred = sources.find(key => defaultAxis(groups[key]) != null) ?? sources[0];
+  const defaultAxis = ({ time }) => time.default;
+  const preferred = sources.includes(activeSource) ? activeSource
+    : sources.find(key => defaultAxis(groups[key]) != null) ?? sources[0];
   source.selectedIndex = sources.indexOf(sources.includes(state.source) ? state.source : preferred);
   const axis = drawSelector(panel, "Plot over…", []);
   const controls = append(panel, "div", undefined, "time-series");
@@ -218,6 +312,11 @@ function showTimePlot(node, draws, state, grouped) {
       return;
     }
     const axisIndex = group.axes.findIndex(item => item.name === choice.axis);
+    if (group.opening === "probabilities" && axisIndex !== group.probability_axis) {
+      const categories = append(controls, "button", "Category probabilities at one time");
+      categories.type = "button";
+      categories.addEventListener("click", () => showCategoriesAtTime(key, choice.axis));
+    }
     const series = timeSeries(group, axisIndex, choice.rows);
     const id = group.axes[axisIndex].position ?? choice.axis;
     const selection = state.series ??= new Map();
@@ -336,8 +435,12 @@ function showTimePlot(node, draws, state, grouped) {
     state.source = sources[source.selectedIndex];
     selectSource();
   });
-  const group = groups[sources[source.selectedIndex]];
-  const hasPlot = defaultAxis(group) != null || group.time.choices.some(item => item.axis === state.axis);
+  const key = sources[source.selectedIndex];
+  const group = groups[key];
+  const selectedSource = !activeSource || key === activeSource || key === state.source;
+  const hasPlot = selectedSource && (
+    defaultAxis(group) != null || group.time.choices.some(item => item.axis === state.axis)
+  );
   return { panel, render: selectSource, hasPlot };
 }
 

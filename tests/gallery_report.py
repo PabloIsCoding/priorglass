@@ -31,7 +31,7 @@ def observed_summary(node, observed):
     )
 
 
-def draw_histogram(exported, samples, limit, dimension=None):
+def draw_histogram(exported, samples, limit, dimension=None, model_order=None):
     raw = samples.values
     series = raw.reshape(-1, raw.shape[-1]).T if dimension else raw.reshape(1, -1)
     retained = np.linspace(0, series.shape[1] - 1, min(series.shape[1], limit), dtype=int)
@@ -41,6 +41,10 @@ def draw_histogram(exported, samples, limit, dimension=None):
         if dimension
         else []
     )
+    if model_order is not None:
+        expected_axes[0]["model_order"] = [
+            list(samples[dimension].values).index(x) for x in model_order
+        ]
     assert exported["axes"] == expected_axes
     np.testing.assert_array_equal(exported["values"], series[:, retained])
 
@@ -433,7 +437,7 @@ def check_report(key, payload, observations, idata, limit):
             assert not plot["sources"] and not poisson["sources"]
         else:
             saved = idata.posterior
-            draw_histogram(draws("g", "posterior"), saved["g"], limit, "society")
+            draw_histogram(draws("g", "posterior"), saved["g"], limit, "society", groups["values"])
             grid = np.asarray(plot["axes"][0]["values"])
             a, bp = saved["a"].values.reshape(-1, 1, 1), saved["bp"].values.reshape(-1, 1, 1)
             effects = saved["g"].sel(society=groups["values"]).values[0]

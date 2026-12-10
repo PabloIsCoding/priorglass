@@ -990,6 +990,16 @@ def _describe_groups(model, graph, expressions, include_counts, describe_axis, p
             continue
         dim = _published_group_dim(graph, ordered, publication)
         summary = {"coefficients": vectors, **describe_axis(labels, dim=dim)}
+        matrices = []
+        for node_id in sorted(coefficients - set(vectors)):
+            try:
+                matrix_labels = _group_labels(graph, [node_id], model.coords)
+            except _Unavailable:
+                continue
+            if coordinates_match(matrix_labels, labels):
+                matrices.append(node_id)
+        if matrices:
+            summary["matrices"] = matrices
         if counts:
             summary["counts"] = np.bincount(indices.astype(np.intp), minlength=len(labels)).tolist()
         summaries[group_id] = _GroupSummary(summary, labels, dim)

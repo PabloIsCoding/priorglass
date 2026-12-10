@@ -10,7 +10,7 @@ from string import Template
 from pymc import Model
 from xarray import DataTree
 
-from ._categories import describe_categories
+from ._categories import describe_categories, probability_events
 from ._coordinates import describe_coordinates, describe_model_coordinates
 from ._draws import DrawAlignment, describe_draws, describe_forests
 from ._expressions import ExpressionArrays, coefficient_feature_dims
@@ -181,7 +181,14 @@ def _build_report(
     )
     alignment = DrawAlignment(model.coords, feature_dims)
     draws = describe_draws(
-        description["nodes"], inference_groups, max_draws, alignment, draw_axis, clocks, publication
+        description["nodes"],
+        inference_groups,
+        max_draws,
+        alignment,
+        draw_axis,
+        clocks,
+        publication,
+        probability_events(model, description["nodes"]),
     )
     describe_categories(
         model, description["nodes"], draws, inference_groups, alignment, model_axis, publication
@@ -214,7 +221,11 @@ def _build_report(
         publication,
     )
     describe_forests(
-        description["nodes"], draws, inference_groups, functions.get("group_summaries", {})
+        description["nodes"],
+        draws,
+        inference_groups,
+        functions.get("group_summaries", {}),
+        alignment,
     )
     _mark_fitted_nodes(description["nodes"], draws, functions)
     if functions:
@@ -245,6 +256,7 @@ def _build_report(
         styles=_ASSETS.joinpath("report.css").read_text(encoding="utf-8"),
         equations=_ASSETS.joinpath("equations.js").read_text(encoding="utf-8"),
         views=_ASSETS.joinpath("views.js").read_text(encoding="utf-8"),
+        arrays=_ASSETS.joinpath("arrays.js").read_text(encoding="utf-8"),
         relationships=_ASSETS.joinpath("relationships.js").read_text(encoding="utf-8"),
         graph=_ASSETS.joinpath("graph.js").read_text(encoding="utf-8"),
         previews=_ASSETS.joinpath("previews.js").read_text(encoding="utf-8"),

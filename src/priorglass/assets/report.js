@@ -27,6 +27,7 @@ const modelView = document.getElementById("model-view");
 const nodeView = document.getElementById("node-view");
 const exceptions = document.getElementById("view-exceptions");
 const fitLabels = { before: "Before fitting", after: "After fitting" };
+const drawTitles = { posterior: "Posterior", prior: "Prior" };
 const nodeViews = new Map();
 const nodeControls = new Map();
 const fitted = model.nodes.some(node => node.has_posterior);
@@ -158,9 +159,91 @@ function drawSelector(parent, label, options) {
   return select;
 }
 
+let coordinatePickerCount = 0;
+
+function coordinateLabels(axis) {
+  const counts = new Map();
+  for (const label of axis.labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  if (counts.size === axis.labels.length) return axis.labels;
+  const seen = new Map();
+  return axis.labels.map(label => {
+    if (counts.get(label) === 1) return label;
+    const occurrence = (seen.get(label) ?? 0) + 1;
+    seen.set(label, occurrence);
+    return label + " (" + occurrence + " of " + counts.get(label) + ")";
+  });
+}
+
+function coordinatePicker(parent, axis, onChange) {
+  const { name } = axis;
+  const labels = coordinateLabels(axis);
+  const order = axis.model_order ?? labels.map((_, index) => index);
+  if (labels.length === 1) {
+    const field = append(parent, "div", undefined, "draw-field");
+    append(field, "span", name);
+    const label = append(field, "span", labels[0]);
+    label.tabIndex = -1;
+    const choose = document.createElement("button");
+    choose.textContent = "Use " + labels[0];
+    choose.type = "button";
+    let selected = 0;
+    const picker = {
+      get selectedIndex() { return selected; },
+      set selectedIndex(index) {
+        selected = index;
+        if (index < 0) label.replaceWith(choose);
+        else choose.replaceWith(label);
+      },
+    };
+    choose.addEventListener("click", () => {
+      picker.selectedIndex = 0;
+      onChange(0);
+      label.focus();
+    });
+    return picker;
+  }
+  if (labels.length > 6) {
+    // Native select provides keyboard lookup and a compact collapsed list.
+    const select = drawSelector(parent, name, order.map(index => labels[index]));
+    select.addEventListener("change", () => onChange(order[select.selectedIndex]));
+    return {
+      get selectedIndex() { return order[select.selectedIndex] ?? -1; },
+      set selectedIndex(index) { select.selectedIndex = order.indexOf(index); },
+    };
+  }
+  const field = append(parent, "fieldset", undefined, "coordinate-choices");
+  append(field, "legend", name);
+  const choices = append(field, "div");
+  const group = "coordinate-" + ++coordinatePickerCount;
+  let selected = -1;
+  const inputs = order.map(index => {
+    const label = append(choices, "label");
+    const input = append(label, "input");
+    input.type = "radio";
+    input.name = group;
+    append(label, "span", labels[index]);
+    input.addEventListener("change", () => {
+      selected = index;
+      onChange(index);
+    });
+    return input;
+  });
+  return {
+    get selectedIndex() { return selected; },
+    set selectedIndex(index) {
+      selected = index;
+      inputs.forEach((input, i) => { input.checked = order[i] === index; });
+    },
+  };
+}
+
 function coordinateSelection(coordinates, modelAxes, savedDraws, [groupId, group] = []) {
   const sources = Object.values(savedDraws).map(draws => draws.axes);
   if (modelAxes) sources.push(modelAxes);
+  const isGroupAxis = axis => group && axis.position === 0;
+  const matrix = savedDraws.posterior?.group_comparison ? savedDraws.posterior.axes[0] : null;
+  const groupRow = (axis, index) => axis === matrix ? axisOrder(axis)[index] ?? -1
+    : coordinateIndex(axis, group, index);
 
   function select(axes, dim, index, explicit) {
     for (const target of sources) {
@@ -179,18 +262,21 @@ function coordinateSelection(coordinates, modelAxes, savedDraws, [groupId, group
     }
   }
   return {
-    index(axis) {
-      if (group && groupSelection.has(groupId)) {
-        return coordinateIndex(axis, group, groupSelection.get(groupId));
+    index(axis, fallback = axis.model_order?.[0] ?? 0) {
+      if (isGroupAxis(axis) && groupSelection.has(groupId)) {
+        return groupRow(axis, groupSelection.get(groupId));
       }
       if (coordinates.has(axis)) return coordinates.get(axis);
-      return group ? Math.max(0, coordinateIndex(axis, group, 0)) : 0;
+      return isGroupAxis(axis) ? Math.max(0, groupRow(axis, 0)) : fallback;
     },
     set(axes, dim, index) {
       select(axes, dim, index, true);
-      const groupIndex = group ? coordinateIndex(group, axes[dim], index) : -1;
-      if (groupIndex >= 0) groupSelection.set(groupId, groupIndex);
-      else if (group) groupSelection.delete(groupId);
+      if (isGroupAxis(axes[dim])) {
+        const groupIndex = axes[dim] === matrix ? axisOrder(matrix).indexOf(index)
+          : coordinateIndex(group, axes[dim], index);
+        if (groupIndex >= 0) groupSelection.set(groupId, groupIndex);
+        else groupSelection.delete(groupId);
+      }
     },
     remember(axes, dim, index) {
       if (index >= 0 && !coordinates.has(axes[dim])) select(axes, dim, index, false);
@@ -208,10 +294,10 @@ function syncCoordinateSelectors(axes, selectors, selection) {
   });
 }
 
-function selectedCoordinateRow(axes, selectors) {
+function coordinateRow(axes, indices) {
   // The exporter stores one sample series or marginal per coordinate in row-major order.
-  return selectors.reduce((row, select, index) =>
-    row < 0 || select.selectedIndex < 0 ? -1 : row * axes[index].labels.length + select.selectedIndex, 0);
+  return indices.reduce((row, index, dimension) =>
+    row < 0 || index < 0 ? -1 : row * axes[dimension].labels.length + index, 0);
 }
 
 function hideCoordinatePlot(plot) {
@@ -235,12 +321,16 @@ function showModelChart(node, selection, syncDraws, parent) {
     return;
   }
   const coordinates = append(panel, "div", undefined, "draw-coordinates");
-  const selectors = chart.axes.map(axis => drawSelector(coordinates, axis.name, axis.labels));
+  const selectors = chart.axes.map((axis, dim) => coordinatePicker(coordinates, axis, index => {
+    selection.set(chart.axes, dim, index);
+    selectMarginal();
+    syncDraws();
+  }));
   const status = append(panel, "p", unavailableCoordinate, "muted");
   status.setAttribute("role", "status");
   const plot = append(panel, "div", undefined, "plot");
   function selectMarginal() {
-    const row = selectedCoordinateRow(chart.axes, selectors);
+    const row = coordinateRow(chart.axes, selectors.map(select => select.selectedIndex));
     status.hidden = row >= 0;
     if (row < 0) {
       hideCoordinatePlot(plot);
@@ -253,22 +343,19 @@ function showModelChart(node, selection, syncDraws, parent) {
     syncCoordinateSelectors(chart.axes, selectors, selection);
     selectMarginal();
   }
-  selectors.forEach((select, index) => select.addEventListener("change", () => {
-    selection.set(chart.axes, index, select.selectedIndex);
-    selectMarginal();
-    syncDraws();
-  }));
   syncCoordinates();
   return syncCoordinates;
 }
 
-function showDraws(node, groups, highlightCoordinate, selection, syncPrior, parent) {
+function showDraws(node, groups, highlightCoordinate, selection, syncPrior, parent, state) {
   const sources = Object.keys(groups);
-  const titles = { posterior: "Posterior draws", prior: "Prior draws" };
-  const panel = section(sources.length > 1 ? "Inference draws" : titles[sources[0]], parent);
+  const panel = section(sources.length > 1 ? "Inference draws" : drawTitles[sources[0]] + " draws", parent);
+  panel.classList.add("draw-details");
+  panel.firstElementChild.tabIndex = -1;
   const source = sources.length > 1
-    ? drawSelector(panel, "Draw source", sources.map(key => titles[key]))
+    ? drawSelector(panel, "Draw source", sources.map(key => drawTitles[key] + " draws"))
     : null;
+  if (source && sources.includes(state.source)) source.selectedIndex = sources.indexOf(state.source);
   const canCompare = groups.posterior && (
     (node.chart && (!model.selective || !node.chart.axes ||
       canCompareDrawAxes(node.chart.axes, groups.posterior.axes, false))) ||
@@ -280,6 +367,7 @@ function showDraws(node, groups, highlightCoordinate, selection, syncPrior, pare
     const label = append(panel, "label");
     compare = append(label, "input");
     compare.type = "checkbox";
+    compare.checked = Boolean(state.compare);
     append(label, "span", " Compare prior and posterior");
   }
   const coordinates = append(panel, "div", undefined, "draw-coordinates");
@@ -292,22 +380,19 @@ function showDraws(node, groups, highlightCoordinate, selection, syncPrior, pare
     const data = groups[compare?.checked ? "posterior" : sources[source?.selectedIndex ?? 0]];
     if (source) source.parentElement.hidden = Boolean(compare?.checked);
     coordinates.replaceChildren();
-    const selectors = data.axes.map((axis, dim) => {
-      const select = drawSelector(coordinates, axis.name, axis.labels);
-      select.addEventListener("change", () => {
-        selection.set(data.axes, dim, select.selectedIndex);
-        selectCoordinate();
-        syncPrior?.();
-      });
-      return select;
-    });
+    const selectors = data.axes.map((axis, dim) => coordinatePicker(coordinates, axis, index => {
+      selection.set(data.axes, dim, index);
+      selectCoordinate();
+      syncPrior?.();
+    }));
     function selectCoordinate() {
+      const selected = selectors.map(select => select.selectedIndex);
       if (highlightCoordinate) {
         highlightCoordinate(coordinateIndex(
-          groups.posterior.axes[0], data.axes[0], selectors[0].selectedIndex, true,
+          groups.posterior.axes[0], data.axes[0], selected[0], true,
         ));
       }
-      const row = selectedCoordinateRow(data.axes, selectors);
+      const row = coordinateRow(data.axes, selected);
       if (row < 0) {
         status.textContent = unavailableCoordinate;
         hideCoordinatePlot(plot);
@@ -315,7 +400,6 @@ function showDraws(node, groups, highlightCoordinate, selection, syncPrior, pare
       }
       const values = data.values[row].filter(Number.isFinite);
       if (compare?.checked) {
-        const selected = selectors.map(select => select.selectedIndex);
         const prior = matchingPrior(node.chart, data.axes, selected);
         const saved = groups.prior;
         const priorRow = saved ? matchingCoordinateRow(saved.axes, data.axes, selected, true) : -1;
@@ -357,12 +441,20 @@ function showDraws(node, groups, highlightCoordinate, selection, syncPrior, pare
     syncCoordinates();
   }
 
-  source?.addEventListener("change", () => selectSource());
-  compare?.addEventListener("change", () => selectSource());
+  source?.addEventListener("change", () => {
+    state.source = sources[source.selectedIndex];
+    selectSource();
+  });
+  compare?.addEventListener("change", () => {
+    state.compare = compare.checked;
+    selectSource();
+  });
   selectSource();
   return {
     syncCoordinates: () => syncCoordinates(),
     selectPosteriorCoordinate(index) {
+      state.source = "posterior";
+      state.compare = false;
       if (source) source.selectedIndex = sources.indexOf("posterior");
       if (compare) compare.checked = false;
       selection.set(groups.posterior.axes, 0, index);
@@ -408,11 +500,6 @@ function showDataSummary(node, parent) {
       }),
       ...metrics.map(([label, value]) => [label, number(value)]),
     ], "summary-stats");
-    if (summary.category_totals) {
-      const { name, labels, counts } = summary.category_totals;
-      description(section("Observed counts by " + name, parent),
-        labels.map((label, index) => [label, counts[index].toLocaleString()]), "summary-stats");
-    }
   }
   return plot;
 }
@@ -465,8 +552,20 @@ function showMeasurements(node, before, state) {
   const data = order && model.draws[latent][source];
   const retained = data?.values[0].length ?? 0;
   const panel = section("Measurement by " + axis.name);
+  const plot = append(panel, "div", undefined, "plot measurement-plot");
+  const legend = append(panel, "ul", undefined, "comparison-legend");
+  const guide = (text, color, symbol) => {
+    const item = append(legend, "li");
+    const marker = append(item, "span", symbol);
+    marker.style.color = color;
+    marker.setAttribute("aria-hidden", "true");
+    append(item, "span", text);
+  };
+  const title = drawTitles[source];
+  guide("Recorded measurement ±1 standard error", colors.Observed, "●");
+  if (data) guide(title + " latent draw", colors.Free, "◆");
   const controls = append(panel, "div", undefined, "draw-coordinates");
-  const row = drawSelector(controls, axis.name, axis.labels);
+  const row = coordinatePicker(controls, axis, update);
   row.selectedIndex = state.row ?? 0;
   const draw = retainedDrawInput(controls, retained, state);
   const values = append(panel, "dl");
@@ -492,15 +591,47 @@ function showMeasurements(node, before, state) {
     } else if (value == null) {
       status.textContent = "No latent estimate for this coordinate and retained draw.";
     } else {
-      const title = source === "posterior" ? "Posterior" : "Prior";
       status.textContent = title + " draw " + drawIndex + " of " + retained + " retained";
     }
     state.row = index;
     if (Number.isInteger(drawIndex) && drawIndex >= 1 && drawIndex <= retained) state.draw = drawIndex;
+    const x = coordinateLabels(axis).map(plotLabel);
+    const traces = [{
+      type: "scatter", mode: "markers", x, y: observed,
+      name: "Recorded measurement",
+      error_y: { type: "data", array: standard_errors, visible: true, color: colors.Observed },
+      marker: { color: colors.Observed, size: x.map((_, region) => region === index ? 10 : 7) },
+      customdata: standard_errors,
+      hovertemplate: "%{x}<br>Recorded %{y}<br>Standard error %{customdata}<extra></extra>",
+    }];
+    if (data) traces.push({
+      type: "scatter", mode: "markers", x,
+      y: order.map(row => data.values[row][drawIndex - 1] ?? null),
+      name: title + " latent draw",
+      marker: { color: colors.Free, symbol: "diamond-open", size: x.map((_, region) => region === index ? 11 : 8) },
+      hovertemplate: "%{x}<br>%{y}<extra>%{fullData.name}</extra>",
+    });
+    Plotly.react(plot, traces, {
+      showlegend: false, margin: { t: 10, r: 12, b: 45, l: 45 },
+      xaxis: { type: "category", categoryorder: "array", categoryarray: x,
+        title: { text: plotLabel(axis.name) }, automargin: true },
+      yaxis: { title: { text: plotLabel(node.name) }, automargin: true },
+    }, chartConfig);
   }
-  row.addEventListener("change", update);
   draw?.addEventListener("input", update);
   update();
+  plot.on("plotly_click", event => {
+    const index = event.points[0]?.pointNumber;
+    if (index == null) return;
+    row.selectedIndex = index;
+    update();
+  });
+}
+
+function probabilityVectorTotal(values) {
+  if (!values.every(value => Number.isFinite(value) && value >= 0 && value <= 1)) return null;
+  const total = values.reduce((sum, value) => sum + value, 0);
+  return Math.abs(total - 1) < 1e-6 ? total : null;
 }
 
 function showCategories(node, before, state) {
@@ -512,7 +643,7 @@ function showCategories(node, before, state) {
   const data = order && model.draws[variable][source];
   const panel = section("Category probabilities");
   const controls = append(panel, "div", undefined, "draw-coordinates");
-  const rowSelect = data && row && drawSelector(controls, row.name, row.labels);
+  const rowSelect = data && row && coordinatePicker(controls, row, update);
   if (rowSelect) rowSelect.selectedIndex = state.row ?? 0;
   const retained = data?.values[0].length ?? 0;
   const draw = retainedDrawInput(controls, retained, state);
@@ -545,9 +676,8 @@ function showCategories(node, before, state) {
     const rowIndex = rowSelect?.selectedIndex ?? 0;
     const start = row ? order[0][rowIndex] * category.labels.length : 0;
     const values = order.at(-1).map(offset => data.values[start + offset][index - 1]);
-    const total = values.reduce((sum, value) => sum + value, 0);
-    const valid = values.every(value => Number.isFinite(value) && value >= 0 && value <= 1)
-      && Math.abs(total - 1) < 1e-6;
+    const total = probabilityVectorTotal(values);
+    const valid = total !== null;
     const title = source === "posterior" ? "Posterior" : "Prior";
     status.textContent = valid
       ? title + " draw " + index + " of " + retained + " retained"
@@ -557,7 +687,6 @@ function showCategories(node, before, state) {
     state.row = rowIndex;
     if (Number.isInteger(index) && index >= 1 && index <= retained) state.draw = index;
   }
-  rowSelect?.addEventListener("change", update);
   draw?.addEventListener("input", update);
   update();
 }
@@ -672,7 +801,9 @@ function showNode(node, trigger, switching = false) {
   nodeView.hidden = !node.has_posterior;
   setPressed(nodeView, nodeViews.get(node.id) ?? "follow");
   if (!nodeControls.has(node.id)) {
-    nodeControls.set(node.id, { coordinates: new Map(), relationships: new Map(), paths: {} });
+    nodeControls.set(node.id, {
+      coordinates: new Map(), relationships: new Map(), paths: {}, draws: {}, overviews: new Map(),
+    });
   }
   const controls = nodeControls.get(node.id);
   const before = viewFor(node) === "before";
@@ -685,26 +816,124 @@ function showNode(node, trigger, switching = false) {
   const draws = Object.fromEntries(Object.entries(savedDraws).filter(
     ([source, group]) => (!before || source === "prior") && usableDraws(group),
   ));
-  const forest = draws?.posterior?.forest;
-  const groupId = savedDraws.posterior?.forest?.group;
+  const forest = draws.posterior?.forest;
+  const groupId = savedDraws.posterior?.group_comparison?.group ?? savedDraws.posterior?.forest?.group;
   const groupEntry = groupId != null ? [groupId, groups[groupId]]
     : Object.entries(groups).find(([, group]) => group?.coefficients.includes(node.id));
   const selection = coordinateSelection(controls.coordinates, node.chart?.axes, savedDraws, groupEntry);
-  const timePlot = showTimePlot(node, draws, controls.paths, groupEntry != null);
-  const coordinateParent = timePlot?.hasPlot && Object.keys(draws).length
-    ? plotDisclosure("At one coordinate", controls, "atCoordinate") : details;
+  const source = Object.hasOwn(draws, controls.draws.source) ? controls.draws.source : Object.keys(draws)[0];
+  const projectedTime = draws[source]?.opening === "probabilities"
+    ? draws[source].time?.choices.find(choice => choice.axis === controls.categoryTime)
+    : undefined;
+  const refocus = target => {
+    showNode(node, opener, true);
+    details.querySelector(target)?.focus();
+  };
+  if (!inspector.open) inspector.show();
+  const timePlot = projectedTime ? null : showTimePlot(node, draws, controls.paths, source, (key, axis) => {
+    controls.draws.source = key;
+    controls.categoryTime = axis;
+    controls.arrayDetail = false;
+    refocus(".probability-comparison .probability-plot, .probability-comparison .draw-detail-link");
+  });
+  const hasTime = timePlot?.hasPlot;
+  const opening = hasTime ? null : draws[source]?.opening;
+  const forestOpen = opening === "forest";
+  const probabilities = opening === "probabilities";
+  const grouped = opening === "group_coefficients";
+  const dimensions = source && !hasTime && !forestOpen ? overviewDimensions(draws[source]) : [];
+  const hasOverview = dimensions.length || probabilities || grouped;
+  const relationships = model.relationships;
+  const targets = relationships?.targets[node.id] ?? [];
+  for (const entry of targets) {
+    if (!controls.relationships.has(entry)) controls.relationships.set(entry, {});
+  }
+  const primaryRelationship = node.role === "Deterministic" && !hasTime && !opening && !controls.arrayDetail
+    ? targets.find(entry => entry.plot && !entry.parameter && !entry.note &&
+      controls.relationships.get(entry).open !== false &&
+      Object.keys(relationshipSources(relationships.plots[entry.plot], before)).length)
+    : undefined;
+  if (primaryRelationship) {
+    showRelationship(node, primaryRelationship, relationships, before,
+      controls.relationships.get(primaryRelationship), true);
+  }
+  let coordinateParent = details;
   let drawControls, highlightCoordinate;
-  const onForestSelect = index => drawControls.selectPosteriorCoordinate(index);
-  if (forest?.group != null) {
-    if (!inspector.open) inspector.show();
-    highlightCoordinate = showForest(node, draws.posterior, onForestSelect);
+  const changeSource = next => {
+    controls.draws.source = next;
+    controls.paths.source = next;
+    refocus(".draw-field select[aria-label='Draw source'], .probability-comparison .probability-plot");
+  };
+  const inspect = selected => {
+    if (Object.keys(draws).length > 1) controls.draws.source = selected;
+    controls.draws.compare = false;
+    controls.arrayDetail = true;
+    refocus(".coordinate-detail .draw-details > h3");
+  };
+  const onForestSelect = index => {
+    controls.arrayDetail = true;
+    if (drawControls) {
+      drawControls.selectPosteriorCoordinate(index);
+      inspector.querySelector(".draw-details > h3")?.focus();
+    } else {
+      selection.set(draws.posterior.axes, 0, index);
+      inspect("posterior");
+    }
+  };
+  if (forestOpen) {
+    highlightCoordinate = showForest(node, draws.posterior, onForestSelect, true);
+  }
+  if (hasTime && source) {
+    coordinateParent = plotDisclosure("At one coordinate", controls, "atCoordinate");
+  } else if (hasOverview) {
+    if (!controls.overviews.has(source)) controls.overviews.set(source, {});
+    const state = controls.overviews.get(source);
+    if (projectedTime) {
+      const backToTime = append(details, "button", "Over time", "draw-detail-link");
+      backToTime.type = "button";
+      backToTime.addEventListener("click", () => {
+        controls.categoryTime = undefined;
+        controls.paths.source = source;
+        refocus(".time-series button");
+      });
+    }
+    if (controls.arrayDetail) {
+      coordinateParent = append(details, "div", undefined, "coordinate-detail");
+      const back = append(coordinateParent, "button", "Back to overview");
+      back.type = "button";
+      back.addEventListener("click", () => {
+        controls.arrayDetail = false;
+        refocus(".draw-overview [aria-current='true'], .probability-comparison [aria-current='true'], "
+          + ".probability-plot:not([hidden]), .draw-overview .draw-detail-link, .coefficient-comparison button");
+      });
+    } else if (probabilities) {
+      showProbabilityComparison(draws, source, selection, state, projectedTime, changeSource, inspect);
+    } else if (grouped && !state.exact) {
+      showGroupedCoefficients(draws, selection, state, changeSource, inspect, () => {
+        if (!dimensions.length) return inspect(source);
+        state.exact = true;
+        refocus(".draw-overview [aria-current='true'], .draw-overview button");
+      });
+    } else {
+      showDrawOverview(draws, source, dimensions, selection, state, changeSource, inspect);
+      if (grouped) {
+        const plot = append(details, "button", "Coefficient plots", "draw-detail-link");
+        plot.type = "button";
+        plot.addEventListener("click", () => {
+          state.exact = false;
+          refocus(".coefficient-comparison button");
+        });
+      }
+    }
   }
   const ownGroup = groups[node.id];
   if (ownGroup?.counts) showGroupCounts(node.id, ownGroup);
   if (node.measurements) showMeasurements(node, before, controls.measurements ??= {});
+  const totals = node.summary?.category_totals;
+  if (totals) showCategoryTotals(totals, controls.categoryTotals ??= {});
   const dataPlot = !ownGroup?.counts && (node.role === "Observed" || node.role === "Data")
     && (!model.selective || node.summary)
-    ? showDataSummary(node, timePlot?.hasPlot
+    ? showDataSummary(node, hasTime || node.measurements || totals
       ? plotDisclosure("All values", controls, "allValues") : details) : null;
   description(details, [
     ["Type", node.dtype ?? "Unavailable"],
@@ -723,24 +952,39 @@ function showNode(node, trigger, switching = false) {
   }
   if (node.categories) showCategories(node, before, controls.categories ??= {});
 
-  if (!inspector.open) inspector.show();
   sizeInspectorEquations();
   if (dataPlot) renderChart(dataPlot, {
     kind: "binned", ...node.summary.histogram, color: colors[node.role],
   });
   if (node.ordered_observations) showOrderedObservations(node);
   timePlot?.render();
-  const syncPrior = node.distribution && !parents.length
-    ? showModelChart(node, selection, () => drawControls?.syncCoordinates(), coordinateParent) : undefined;
-  for (const entry of model.relationships?.targets[node.id] ?? []) {
-    if (!controls.relationships.has(entry)) controls.relationships.set(entry, {});
-    showRelationship(node, entry, model.relationships, before, controls.relationships.get(entry));
-  }
-  if (Object.keys(draws).length) {
-    if (forest?.group === null && !timePlot?.hasPlot) {
-      highlightCoordinate = showForest(node, draws.posterior, onForestSelect);
+  const coordinateDetail = () => {
+    const showPrior = node.distribution && !parents.length &&
+      (!hasOverview || controls.arrayDetail || !node.chart?.axes);
+    const syncPrior = showPrior
+      ? showModelChart(node, selection, () => {
+        if (!source) controls.arrayDetail = true;
+        drawControls?.syncCoordinates();
+      }, coordinateParent) : undefined;
+    if (source && (!hasOverview || controls.arrayDetail)) {
+      drawControls = showDraws(node, draws, highlightCoordinate, selection, syncPrior, coordinateParent, controls.draws);
     }
-    drawControls = showDraws(node, draws, highlightCoordinate, selection, syncPrior, coordinateParent);
+  };
+  if (forest && !forestOpen && !hasTime && draws.posterior.probability_axis == null) {
+    highlightCoordinate = showForest(node, draws.posterior, onForestSelect, false);
+  }
+  if (coordinateParent.tagName === "DETAILS" && !coordinateParent.open) {
+    coordinateParent.addEventListener("toggle", function initialize() {
+      if (!coordinateParent.open || !coordinateParent.isConnected) return;
+      coordinateParent.removeEventListener("toggle", initialize);
+      coordinateDetail();
+    });
+  } else {
+    coordinateDetail();
+  }
+  for (const entry of targets) {
+    if (entry === primaryRelationship) continue;
+    showRelationship(node, entry, relationships, before, controls.relationships.get(entry));
   }
   if (timePlot && !timePlot.hasPlot) details.append(timePlot.panel);
   inspector.scrollTop = scroll;

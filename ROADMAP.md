@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–24 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
+Milestones 1–26 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
 
 ## Project history
 
@@ -31,6 +31,8 @@ Milestones 1–24 are complete. The [offline gallery](README.md#offline-model-ga
 | [22 · PyMC 6 migration](#22-migrate-the-exporter-to-pymc-6) | Modelers can export a PyMC 6.4 model before sampling or pass its sampled `xarray.DataTree` to the same API. All 22 rebuilt reports preserve the graph, model distributions, formulas and data summaries used to explain the model offline. |
 | [23 · Selective sharing](#23-choose-what-goes-into-a-shared-report) | Authors can choose which draws, summaries, recorded values, predictive overlays and coordinate labels to share, then preview the contents and exact file size. The radon example shares county intervals and an observed histogram while keeping individual household readings out of the file. |
 | [24 · Prior Glass](#24-rename-the-project-to-prior-glass) | The package, examples and reports now share the Prior Glass name. Modelers use `import priorglass as pg` to preview and export. Existing offline galleries can be rebuilt under the new name. |
+| [25 · Small array comparisons](#25-compare-small-arrays-when-opening-a-variable) | Readers can compare a small array on first click and select a cell to inspect its draws. The forest model shows the full species mix for both forests in one retained draw, and the café model shows both coefficients for both cafés. |
+| [26 · Plot selection](#26-choose-the-opening-plot-from-what-the-values-represent) | Model operators and coordinate roles determine the opening plot. Readers can compare category probabilities across forests in one draw, inspect regional measurements with their errors, and see a verified model function before sampling. |
 
 ## 1. Export one model end to end
 
@@ -466,3 +468,98 @@ Install the `priorglass` distribution and use `import priorglass as pg` in a PyM
 
 - From the installed wheel outside the checkout, run the documented import, preview and export. Verify that the preview's byte count matches the file, the MIT notice is present, and a recipient can open the report offline and inspect a variable.
 - Verify that rebuilding a gallery created under the earlier name preserves its links and existing protections for unrelated files. Rebuild the public gallery and hand off the radon report with `alpha` as the node to open.
+
+## 25. Compare small arrays when opening a variable
+
+**Completed.** Open `p` in the [forest counts handoff](reports/review/25/forest-counts-explicit.html) to compare species probabilities in North and South. The inspector opens on **Posterior draw 1 of 2 retained**. In the [café handoff](reports/review/25/cafe-waiting-times.html), open `ab_cafe` to compare the intercepts and afternoon slopes. Offline review verified all 12 forest probabilities across both draws and all four café coefficients.
+
+| Forest | pine | oak | ebony |
+| --- | ---: | ---: | ---: |
+| North | 0.60 | 0.30 | 0.10 |
+| South | 0.15 | 0.55 | 0.30 |
+
+Put the comparison at the top of the inspector on first click. Select **Draw 2** to update the whole table, or select **South / oak** to inspect its histogram with values 0.55 and 0.40. Returning to the table restores the draw and cell. Choose the view from the node's published sources, dimension identities and sizes. An author should get this behavior with an ordinary export.
+
+### Choose the opening view
+
+1. **Prefer an existing comparison that explains the dimensions.** Recognized time axes open on paths. Validated grouped effects open on their linked forest plot. For other fitted vectors of up to 12 coordinates, open an available posterior forest plot unless the vector represents one set of category probabilities. Those probabilities use the joint-draw view below. Keep the category, measurement and observed-count sections for their respective quantities. A shared model marginal still needs only one curve.
+2. **Show the whole array when it fits.** Display length-one axes as fixed labels. With one or two varying axes and at most **12 coordinate combinations**, show a list or a row-by-column table. Count the product of the axis lengths, including missing cells. Use model order when verified and the source's saved order otherwise. Export the verified model-to-saved position mapping for ordinary draw axes as needed, as the time view already does. Let rows stack under their labels on narrow screens. A cell opens its coordinate detail in one action, including any available prior/posterior comparison. Scalars keep their distribution view.
+3. **Show a slice when the whole array is too large.** For more than 12 cells or more than two varying axes, display one axis of up to 12 entries and provide a coordinate choice for every other varying axis. Among eligible axes, prefer a verified category axis, then the last dimension in the established order. Start on the first populated slice. If no axis fits, open the individual-coordinate view.
+4. **Size the control to the choice.** Wherever the reader still picks one coordinate, including for a coordinate-specific model prior, show a fixed label for one option, visible radio choices for two through six, and a compact picker with keyboard lookup above six. Keep the coordinate and drill-down state when reopening a node. Carry a selection across fitting views only where the coordinate can be matched.
+
+### What a cell shows
+
+Use the draws available in the active fitting view. Label each overview with its source and how many of the supplied draws were retained. With only a model specification, open the model distribution or formula.
+
+- **One to three retained draws.** Show exact values from the first draw with a finite value in the slice. Two or three draws get visible draw choices. Changing the draw updates every cell together. Keep missing entries in place.
+- **Probability vectors.** Use a single retained draw even for larger samples, with a draw-number control for longer lists. Recognize a Dirichlet event axis or a verified probability parameter of a categorical or multinomial likelihood in Python. Apply the existing probability-vector check only across the full category axis for a fixed setting of all other coordinates. A slice across forests at fixed species shows that species' probability in each forest. Flag incomplete or invalid vectors and preserve their supplied values in coordinate detail.
+- **Other arrays with more draws.** When no existing comparison takes priority, show each cell's median across its finite retained draws and offer the single-draw view. Label the statistic, source, and retained and total draw counts. A cell with zero finite draws shows a missing value. Use the published draw array for this calculation. Forest plots keep their 94% HDIs from the full supplied posterior.
+
+### Gallery outcomes
+
+| Report and node | Before milestone 25 | First interaction after milestone 25 |
+| --- | --- | --- |
+| [Café waiting times](reports/gallery/tutorials/cafe-waiting-times.html) · `ab_cafe` | Two selectors lead to a histogram of one value. | Show both cafés and both coefficient columns. Market's intercept is 8.5 and its afternoon slope is 2.25. One supplied draw needs no draw picker. Keep the coefficients labeled separately. |
+| [Two-feature regression](reports/gallery/features/fitted_regression.html) · `beta` | The feature selector opens on one coefficient. The existing posterior forest is folded. | Open the length and width intervals together in **After fitting**. Selecting width leads to its draws. **Before fitting** still identifies the shared Normal model prior. |
+| [Ordinal trolley](reports/gallery/tutorials/ordinal-trolley.html) · `p`, `resp_obs` | On `p`, selecting a scenario and response gives one probability. The outcome already shows seven probabilities for a selected scenario and draw. | The 3 × 7 array opens on one scenario with all seven responses and three visible scenario choices. Keep likelihood indices 0–6 alongside response labels 1–7 on `resp_obs`. |
+| [Measurement error](reports/gallery/tutorials/measurement-error.html) · `mar_est`, `mar_obs` | Latent draws and the measurement comparison each have a three-region dropdown. | Show all three latent values for one draw on `mar_est`. On `mar_obs`, make the three region choices visible beside the existing measurement, standard error and latent estimate. |
+| [Radon](reports/gallery/tutorials/radon.html) · `alpha`, [Lotka–Volterra](reports/gallery/tutorials/lotka-volterra.html) · `trajectory`, [marginalized forest counts](reports/gallery/tutorials/forest-counts-marginalized.html) · `counts` | These already open on meaningful comparisons. | Keep four linked county intervals, both species' time paths, and the observed species totals of 9, 7 and 4, respectively. The marginalized model has no sampled `p`. |
+
+### Acceptance and handoff
+
+- In installed-wheel offline Chromium, check the forest table on first click and verify all six cells for **both** draws against the original model-order fixture. Its saved axes are transposed and both sets of labels are permuted. Check the café matrix against all four inputs, the fitted regression intervals against the existing forest rows, and the trolley slice against the seven probabilities on `resp_obs` for the same scenario and draw. A renamed synthetic array must follow the same rules.
+- Exercise the boundaries with shapes including 1 × 3, 3 × 4, 3 × 5, 2 × 2 × 2 and a vector of 2,000 coordinates. Check controls at six and seven choices. Larger cases must build only the active view and keep every coordinate reachable. Cover one, three and four retained draws, missing cells and a thinned posterior whose retained median differs from its full-posterior median.
+- Use a Dirichlet vector eligible for a forest plot whose componentwise posterior medians do not sum to one. Verify that it opens on a complete vector from one draw. With two groups and 13 categories, verify that the slice compares the two groups at a labeled, fixed category.
+- Check state after keyboard drill-down, return, node reopening and switching between reordered prior and posterior coordinates. Repeated labels must remain individually selectable within a source. Use typed coordinate identity for cross-source matches and retain the existing unavailable state for ambiguous matches.
+- Check the unsampled explicit forest model, `max_draws=0`, and selective exports with draws or labels withheld. The overview uses only released values and labels, respects positional display and treats label text literally. Check both desktop and narrow layouts for readable headings, visible focus and access to each value. Run the README checks, update the affected gallery walkthroughs and hand off the forest and café HTML files under `reports/review/25/` with `p` and `ab_cafe` as the nodes to open.
+
+## 26. Choose the opening plot from what the values represent
+
+**Completed.** Open `p` in the [forest handoff](reports/review/26/forest-counts-explicit.html) to compare North and South on one probability axis. In retained posterior draw 1, the pine bars read 0.60 and 0.15. Selecting draw 2 moves them to 0.65 and 0.30. Selecting a bar opens the draws for that forest and species. **Exact values** opens the accessible table at the same draw and coordinates. In the [trolley handoff](reports/review/26/ordinal-trolley.html), `p` compares the seven responses across three scenarios.
+
+All 16 preselected cases passed review. Thirteen opened on the expected plot, one opened on its model-only specification and two used the bounded-array fallback. Offline Chromium checks verified all 12 forest and 42 trolley probabilities across two retained draws at a 390-pixel viewport. Review also verified that an unsampled deterministic square opens directly on its model curve and remembers when the reader closes it.
+
+### How to choose
+
+First determine **which quantity the reader is inspecting** and **what varies along each axis**. Use the actual model operator, its parameter or index relationships, verified coordinate mappings, and the sources released in this fitting view. Then choose a visual encoding. Use shape and cardinality last to decide what fits. A value in [0, 1], a row sum of one, an integer coordinate, or a name like `p` supplies insufficient evidence on its own.
+
+| Evidence available for this quantity | Comparison to show first |
+| --- | --- |
+| A verified time axis with aligned paths or recorded rows | Plot value against time at its actual spacing. The series identify the remaining selected coordinates. This takes precedence for a time-varying probability vector. Expose its category comparison at a selected time. |
+| A Dirichlet event axis, or a named probability parameter of a verified Categorical or Multinomial operator, with aligned draws | Plot a probability mass for each category. A batch coordinate identifies a separate distribution, so encode it as a series. Every bar in one view comes from the same retained draw. A single distribution gets one series. |
+| Observed category totals, or a measurement with a known standard error | For totals, use bars labeled in counts. For measurements of the same quantity across regions, use points and explicitly labeled ±1 standard-error bars. Show an available latent draw as a separately labeled mark. |
+| An aligned group effect or fitted vector with full-posterior intervals | Compare estimates with the existing median and 94% HDI plot. For a group-by-coefficient matrix with a verified group axis, compare groups **within each coefficient**. A single retained draw gives one point per group. Use separate panels for intercepts and slopes, whose units can differ. |
+| A scalar distribution, a selected cell, or a model function over verified predictors | Use the existing model density or discrete mass, empirical draw histogram, or relationship curve/surface appropriate to that inspection. Label the source. |
+| Array axes with unresolved meaning or an unverified mapping between quantities | Open the bounded array overview from milestone 25. Preserve source-specific coordinate inspection where a cross-source match is ambiguous. |
+
+Make the choice deterministic. In Python identify the eligible views and the evidence for their axis roles. A browser receiving the same description must choose the same opening view for that source. An explicit reader choice takes precedence while it remains available. Keep model distributions, recorded observations and predictive outcomes distinct from parameter draws. In a model-only forest export the conditional Dirichlet specification is available on `p`; a numeric species mix requires a supplied draw.
+
+### Fit and verification
+
+- For category comparisons, start with all distributions together when there are at most four series, 12 categories and 24 bars. These are initial readability limits. They let trolley's three scenarios share seven response categories as well as letting the forest pair share three species. Beyond those limits, select the series or a labeled range of categories, keep the same probability axis, and retain every original probability. Validate each full category vector before filtering. Keep a valid forest visible if the other forest has an invalid vector, identify the affected forest, and offer its supplied values. A filtered set of categories must never be rescaled to sum to one.
+- Reuse the published draw arrays and milestone 25 coordinate identities for plots, tables, tooltips and drill-down. Switching from plot to table and back must preserve selected coordinates, source and draw. Verify keyboard access, direct access to exact values, readable legends on a narrow screen, selective exports and zero draw limits.
+- Before implementation, record the expected first view and reason for representative nodes across the gallery. In installed-wheel offline Chromium, check both forest draws, trolley `p` against the probability table on `resp_obs`, forest `counts` against observed totals 9, 7 and 4, café `ab_cafe` against the four supplied coefficients, and the existing radon intervals and Lotka–Volterra paths. Check the region measurement against its supplied standard error. Run the same decisions on renamed fixtures with permuted storage axes. Include an ordinary matrix with identical numbers to forest `p`, a custom distribution named Dirichlet, numeric category IDs, an invalid probability vector and a genuine time-by-category model.
+- At review, report how many preselected node/view cases opened on the expected plot, how many used the intended fallback, and which choices need correction. Include a set of independent Bernoulli probabilities that happen to sum to one as a negative control. Verify the plotted numbers independently of chart selection. Run the README checks and hand off the forest and trolley reports under `reports/review/26/`.
+
+### Opening views selected before implementation
+
+Count one case per row on a fresh opening. Use After fitting unless another source is specified. The last two cases are intentional bounded-array fallbacks.
+
+| Report and quantity | Expected opening | Basis for the choice |
+| --- | --- | --- |
+| Explicit forest, `p` | Grouped probability bars | The Dirichlet event axis is species. Each forest supplies a distribution in the same retained draw. |
+| Explicit forest, `counts` | Observed count bars | The Multinomial records species counts. The observed totals are 9, 7 and 4. |
+| Marginalized forest, `counts` | Observed count bars | The Dirichlet-multinomial records the same counts without a sampled species mix. |
+| Trolley, `p` | Three series of probability bars across seven responses | The Categorical likelihood uses this named probability matrix. |
+| Café, `ab_cafe` | Group points in separate coefficient panels | The café index selects a group. Intercepts and afternoon slopes have separate meanings and only one draw was supplied. |
+| Measurement error, `mar_obs` | Regional measurements with ±1 standard error and a latent mark | The Normal likelihood has an aligned latent mean and supplied measurement errors. |
+| Radon, `alpha` | Four county medians and 94% HDIs | The county index links the fitted intercepts to the observations. |
+| Lotka–Volterra, `trajectory` | Hare and lynx paths | The solver times identify a shared, unevenly spaced time axis. |
+| Two-feature regression, `beta` | Feature medians and 94% HDIs | The fitted coefficient vector has full-posterior intervals. |
+| Model-only explicit forest, `p` | Conditional Dirichlet specification | The model supplies the concentration expression. No retained distribution was sampled. |
+| Renamed Dirichlet matrix, numeric category IDs and permuted storage | Grouped probability bars in model category order | The event axis and both coordinate mappings are verified. |
+| Mixed-validity Dirichlet matrix | Valid series on the probability axis and an identified invalid series | Only one group's full vector is valid in the current draw. |
+| Time-by-category Dirichlet | Paths at the declared times, with the category comparison available | Both axes have verified roles and the time view takes precedence. |
+| Custom distribution named Dirichlet, fitted vector | Coefficient medians and 94% HDIs | The custom operator supplies no evidence of a category event. |
+| Ordinary matrix with the forest values | Bounded array overview | The matrix has matching shape and values without a probability or group-effect role. |
+| Independent Bernoulli probabilities with the forest values | Bounded array overview | Each probability parameterizes a separate Bernoulli outcome. Row sums of one are incidental. |

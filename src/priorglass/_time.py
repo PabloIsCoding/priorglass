@@ -294,7 +294,7 @@ class TimeAxes:
             self.constant_data is not None and name in self.constant_data.data_vars
         )
 
-    def describe(self, node, descriptors, axes, sizes, array=None):
+    def describe(self, node, descriptors, axes, sizes, array=None, *, exclude=None):
         if len({axis["name"] for axis in descriptors}) != len(descriptors):
             return None
         choices, priorities = [], []
@@ -310,7 +310,11 @@ class TimeAxes:
             and axis["name"] in node["dims"]
             and self.model.coords.get(axis["name"]) is not None
         }
-        for axis, (labels, rows), size in zip(descriptors, axes, sizes, strict=True):
+        for index, (axis, (labels, rows), size) in enumerate(
+            zip(descriptors, axes, sizes, strict=True)
+        ):
+            if index == exclude:
+                continue
             name = axis["name"]
             if ambiguous - {name}:
                 continue

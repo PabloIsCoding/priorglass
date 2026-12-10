@@ -143,6 +143,12 @@ def select_variable(page, name):
     return page.get_by_role("dialog", name=name, exact=True)
 
 
+def coordinate_radio(panel, axis, name):
+    return panel.get_by_role("group", name=axis, exact=True).get_by_role(
+        "radio", name=name, exact=True
+    )
+
+
 def inspect_scale(page, name, scale, shape=None):
     node = select_variable(page, name)
     distribution = node.locator("section", has_text="Model distribution")
@@ -215,8 +221,7 @@ def inspect_radon(page):
     expect(groups.get_by_text("Summary statistics")).to_have_count(0)
     groups.get_by_role("button", name="Becker").click()
     alpha = select_variable(page, "alpha")
-    county = alpha.get_by_role("combobox", name="county", exact=True)
-    expect(county).to_have_value("2")
+    expect(coordinate_radio(alpha, "county", "Becker")).to_be_checked()
     forest = alpha.locator(".forest-plot")
     expect(forest.locator(".point")).to_have_count(4)
     expected = forest.evaluate("""el => {
@@ -237,7 +242,8 @@ def inspect_radon(page):
     point.scroll_into_view_if_needed()
     box = point.bounding_box()
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
-    expect(county).to_have_value("1")
+    county = coordinate_radio(alpha, "county", "Anoka")
+    expect(county).to_be_checked()
     expect(source).to_have_value("0")
     alpha.get_by_role("checkbox", name="Compare prior and posterior").check()
     comparison = alpha.locator(".js-plotly-plot").last
@@ -247,10 +253,10 @@ def inspect_radon(page):
     ]
     view = page.get_by_role("group", name="Model view")
     view.get_by_role("button", name="Before fitting").click()
-    expect(county.locator("option:checked")).to_have_text("Anoka")
+    expect(county).to_be_checked()
     expect(forest).to_have_count(0)
     view.get_by_role("button", name="After fitting").click()
-    expect(county.locator("option:checked")).to_have_text("Anoka")
+    expect(county).to_be_checked()
     expect(forest.locator(".point")).to_have_count(4)
     y = select_variable(page, "y_like")
     y.get_by_text("Open relationship plot", exact=True).click()
@@ -459,6 +465,14 @@ def inspect_forest_counts(page, marginalized):
     expect(distribution).to_contain_text("n=10")
     expect(distribution).to_contain_text("a=frac·conc" if marginalized else "p=p")
     totals = counts.locator("section", has_text="Observed counts by species")
+    chart = totals.locator(".category-count-plot")
+    expect(chart.locator(".barlayer .point")).to_have_count(3)
+    assert chart.evaluate("el => [el.data[0].x, el.data[0].y, el.layout.yaxis.title.text]") == [
+        ["pine", "oak", "ebony"],
+        [9, 7, 4],
+        "Count",
+    ]
+    totals.get_by_text("Exact values", exact=True).click()
     expect(totals.locator("dt")).to_have_text(["pine", "oak", "ebony"])
     expect(totals.locator("dd")).to_have_text(["9", "7", "4"])
     expected_parents = "conc, frac" if marginalized else "p"
@@ -474,9 +488,18 @@ def inspect_forest_counts(page, marginalized):
         return
     probability = select_variable(page, "p")
     expect(probability.locator("math")).to_contain_text("Dirichlet(a=frac·conc)")
-    probability.get_by_role("combobox", name="forest").select_option(label="South")
-    probability.get_by_role("combobox", name="species").select_option(label="oak")
-    plot = probability.locator(".js-plotly-plot")
+    chart = probability.locator(".probability-plot")
+    for draw, expected in enumerate(
+        [[[0.6, 0.3, 0.1], [0.15, 0.55, 0.3]], [[0.65, 0.2, 0.15], [0.3, 0.4, 0.3]]], 1
+    ):
+        coordinate_radio(probability, "Retained draw", f"Draw {draw}").check()
+        assert chart.evaluate("el => el.data.map(trace => trace.name)") == ["North", "South"]
+        np.testing.assert_array_equal(
+            chart.evaluate("el => el.data.map(trace => trace.y)"), expected
+        )
+    probability.get_by_role("button", name="Exact values").click()
+    probability.get_by_role("button", name="South / oak,").click()
+    plot = probability.locator(".draw-details .plot")
     assert plot.evaluate("el => Array.from(el.data[0].x)") == [0.55, 0.4]
 
 
@@ -486,19 +509,22 @@ def inspect_trolley(page):
     table = outcome.get_by_role("table", name="Category probabilities")
     expect(table.locator("tbody th")).to_have_text(list("1234567"))
     expect(table.locator("tbody td:nth-child(2)")).to_have_text(list("0123456"))
-    scenario = outcome.get_by_role("combobox", name="scenario")
-    scenario.select_option(label="Action and intention")
+    scenario = coordinate_radio(outcome, "scenario", "Action and intention")
+    scenario.check()
     status = outcome.locator("section", has_text="Category probabilities").get_by_role("status")
     expect(status).to_have_text("Posterior draw 1 of 2 retained")
     draw = outcome.get_by_role("spinbutton", name="Retained draw")
-    for i, cutpoints, predictor in [
-        (1, [-2.0, -1.2, -0.4, 0.3, 1.1, 2.4], -0.5),
-        (2, [-1.8, -0.8, 0.0, 0.6, 1.2, 2.7], -0.75),
+    expected_vectors = {}
+    for i, cutpoints, predictors in [
+        (1, [-2.0, -1.2, -0.4, 0.3, 1.1, 2.4], [0.0, -0.5, -2.0]),
+        (2, [-1.8, -0.8, 0.0, 0.6, 1.2, 2.7], [0.0, -0.75, -2.0]),
     ]:
         draw.fill(str(i))
-        cumulative = 1 / (1 + np.exp(-(np.array(cutpoints) - predictor)))
+        cumulative = 1 / (1 + np.exp(np.array(predictors)[:, None] - np.array(cutpoints)))
+        expected = np.diff(np.column_stack([np.zeros(3), cumulative, np.ones(3)]), axis=1)
         displayed = list(map(float, table.locator("tbody td:last-child").all_text_contents()))
-        np.testing.assert_allclose(displayed, np.diff(np.r_[0, cumulative, 1]), atol=1e-8)
+        expected_vectors[i] = expected, displayed
+        np.testing.assert_allclose(displayed, expected[1], atol=1e-8)
         assert abs(sum(displayed) - 1) < 5e-8
         assert float(table.locator("tfoot td").inner_text()) == 1
     view = page.get_by_role("group", name="Model view")
@@ -506,10 +532,23 @@ def inspect_trolley(page):
     expect(status).to_have_text("No aligned probability draws in this view.")
     expect(table.get_by_role("columnheader", name="Probability", exact=True)).to_have_count(0)
     view.get_by_role("button", name="After fitting").click()
-    expect(scenario.locator("option:checked")).to_have_text("Action and intention")
+    expect(scenario).to_be_checked()
     expect(draw).to_have_value("2")
 
     p = select_variable(page, "p")
+    chart = p.locator(".probability-plot")
+    expect(chart.locator(".barlayer .point")).to_have_count(21)
+    assert chart.evaluate("el => el.data.map(trace => trace.name)") == [
+        "Baseline",
+        "Action and intention",
+        "Action and contact",
+    ]
+    assert chart.evaluate("el => el.data.map(trace => trace.x)") == [list("1234567")] * 3
+    for number, (expected, observed_vector) in expected_vectors.items():
+        coordinate_radio(p, "Retained draw", f"Draw {number}").check()
+        plotted = chart.evaluate("el => el.data.map(trace => trace.y)")
+        np.testing.assert_allclose(plotted, expected)
+        np.testing.assert_allclose(plotted[1], observed_vector, atol=1e-8)
     expect(p.locator("math")).to_contain_text("p_cum[:,1:]−p_cum[:,:−1]")
     cumulative = select_variable(page, "p_cum")
     expect(cumulative.locator("math")).to_contain_text("sigmoid(a−dimshuffle(φ")
@@ -527,8 +566,8 @@ def inspect_trolley(page):
             )
     cutpoints = select_variable(page, "a")
     expect(cutpoints).to_contain_text("The model constrains the values to be increasing.")
-    cutpoints.get_by_role("combobox", name="cutpoint").select_option(label="3")
-    expect(cutpoints.locator(".js-plotly-plot")).to_be_visible()
+    coordinate_radio(cutpoints, "cutpoint", "3").check()
+    expect(cutpoints.locator(".draw-details .js-plotly-plot")).to_be_visible()
     view.get_by_role("button", name="Before fitting").click()
     prior = cutpoints.locator("section", has_text="Prior distribution")
     expect(prior).to_contain_text("The 6 values on the cutpoint axis are ordered.")
@@ -544,7 +583,6 @@ def inspect_trolley(page):
     expect(relationship.locator(".relationship-fixed dt")).to_have_text("contact")
     expect(relationship.locator(".relationship-fixed dd")).to_have_text("0")
     view.get_by_role("button", name="After fitting").click()
-    relationship.get_by_text("Open relationship plot", exact=True).click()
     expect(relationship.get_by_role("status")).to_have_text(
         "Posterior functions · 2 of 2 draws retained"
     )
@@ -562,6 +600,8 @@ def inspect_trolley(page):
 
 def inspect_measurement_error(page):
     prior = select_variable(page, "mar_est")
+    table = prior.get_by_role("table", name="Draw values by region")
+    assert list(map(float, table.locator("tbody td").all_inner_texts())) == [5.1, 7.2, 9.3]
     expect(
         prior.get_by_text("Flat is an improper prior. Its density cannot be normalized.")
     ).to_be_visible()
@@ -575,15 +615,19 @@ def inspect_measurement_error(page):
         outcome = select_variable(page, name)
         expect(outcome.locator("math")).to_contain_text(f"Normal(μ={latent},σ={scale})")
         panel = outcome.locator("section", has_text="Measurement by region")
-        region = panel.get_by_role("combobox", name="region")
-        region.select_option(label="Central")
+        chart = panel.locator(".measurement-plot")
+        assert chart.evaluate(
+            "el => [el.data[0].y[1], el.data[0].error_y.array[1], el.data[1].y[1]]"
+        ) == list(map(float, values))
+        region = coordinate_radio(panel, "region", "Central")
+        region.check()
         expect(panel.locator("dd")).to_have_text(values)
         expect(panel.get_by_role("status")).to_have_text("Posterior draw 1 of 2 retained")
         view.get_by_role("button", name="Before fitting").click()
         expect(panel.locator("dd")).to_have_text([*values[:2], "—"])
         expect(panel.get_by_role("status")).to_have_text("No aligned latent draws in this view.")
         view.get_by_role("button", name="After fitting").click()
-        expect(region.locator("option:checked")).to_have_text("Central")
+        expect(region).to_be_checked()
         expect(panel.locator("dd")).to_have_text(values)
     panel.get_by_role("spinbutton", name="Retained draw").fill("2")
     expect(panel.locator("dd")).to_have_text(["8", "0.45", "7.5"])
@@ -597,19 +641,41 @@ def inspect_cafe_waiting_times(page):
     expect(chol.locator("math")).to_contain_text("expand_packed_triangular(2,chol_cov)")
     coefficients = select_variable(page, "ab_cafe")
     expect(coefficients.locator("math")).to_contain_text("MvNormal(μ=ab,cov=chol×transpose(chol))")
-    histogram = coefficients.locator(".js-plotly-plot")
+    expect(coefficients.locator(".coefficient-panel h4")).to_have_text(
+        ["Intercept", "Afternoon slope"]
+    )
+    plots = coefficients.locator(".coefficient-plot")
+    for index, expected in enumerate([[4.5, 8.5], [-1.25, 2.25]]):
+        assert plots.nth(index).evaluate("el => [el.layout.yaxis.ticktext, el.data[0].x]") == [
+            ["Harbor", "Market"],
+            expected,
+        ]
+    coefficients.get_by_role("button", name="Exact values").click()
+    table = coefficients.get_by_role("table", name="Draw values by café and coefficient")
+    expect(table.get_by_role("rowheader")).to_have_text(["Harbor", "Market"])
+    expect(table.get_by_role("columnheader")).to_have_text(
+        ["café / coefficient", "Intercept", "Afternoon slope"]
+    )
+    assert list(map(float, table.locator("tbody td").all_inner_texts())) == [4.5, -1.25, 8.5, 2.25]
+    expect(coefficients.get_by_role("group", name="Retained draw")).to_have_count(0)
+    histogram = coefficients.locator(".draw-details .plot")
     for cafe, draws in [
         ("Harbor", [[4.5], [-1.25]]),
         ("Market", [[8.5], [2.25]]),
     ]:
-        coefficients.get_by_role("combobox", name="café").select_option(label=cafe)
-        coefficient = coefficients.get_by_role("combobox", name="coefficient")
         for label, expected in zip(("Intercept", "Afternoon slope"), draws, strict=True):
-            coefficient.select_option(label=label)
+            table.get_by_role("button", name=f"{cafe} / {label},").click()
             assert histogram.evaluate("el => Array.from(el.data[0].x)") == expected
+            coefficients.get_by_role("button", name="Back to overview").click()
 
     view = page.get_by_role("group", name="Model view")
+    coefficients.get_by_role("button", name="Coefficient plots").click()
+    plots.nth(1).evaluate("el => el.scrollIntoView({block: 'center'})")
+    box = plots.nth(1).locator(".point").nth(1).bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    assert histogram.evaluate("el => Array.from(el.data[0].x)") == [2.25]
     index = select_variable(page, "cafe_idx")
+    expect(index.get_by_role("button", name="Market")).to_have_attribute("aria-pressed", "true")
     for fitting in ("Before fitting", "After fitting"):
         view.get_by_role("button", name=fitting).click()
         expect(index.locator(".group-counts li")).to_have_text(["Harbor4", "Market4"])
@@ -640,15 +706,13 @@ def inspect_spatial_tool_counts(page):
     g = select_variable(page, "g")
     expect(g.get_by_text("Dmatsq, etasq, rhosq", exact=True)).to_be_visible()
     expect(g.locator("math")).to_contain_text("exp(neg(rhosq)·Dmatsq)")
-    society = g.get_by_role("combobox", name="society", exact=True)
-    society.select_option(label="Reef")
+    coordinate_radio(g, "society", "Reef").check()
     histogram = g.locator("section", has_text="Posterior draws").locator(".js-plotly-plot")
     expect(histogram).to_be_visible()
     assert histogram.evaluate("el => Array.from(el.data[0].x)") == [0.25, 0.9]
 
     rate = select_variable(page, "log_rate")
     expect(rate.locator("math")).to_contain_text("g[society_idx]")
-    rate.get_by_text("Open relationship plot", exact=True).click()
     plot = rate.locator(".relationship-plot")
     expect(plot.locator(".scatterlayer")).to_be_visible()
     society = rate.get_by_role("combobox", name="society_idx")
@@ -749,9 +813,9 @@ def inspect_lotka_volterra(page):
         plot.evaluate("el => el.data.map(trace => trace.y)"), trajectories["Lynx"]
     )
     trajectory.get_by_text("At one coordinate", exact=True).click()
-    trajectory.get_by_role("combobox", name="species", exact=True).select_option(label="Lynx")
+    coordinate_radio(trajectory, "species", "Lynx").check()
     histogram = trajectory.locator(".plot-disclosure .js-plotly-plot").last
-    trajectory.get_by_role("combobox", name="time", exact=True).select_option(label="1.25")
+    coordinate_radio(trajectory, "time", "1.25").check()
     np.testing.assert_allclose(
         histogram.evaluate("el => el.data[0].x"), [7.506906, 7.942963], rtol=1e-6
     )
@@ -784,6 +848,35 @@ def inspect_fractional_years(page):
     series = plot.evaluate("el => el.data.map(trace => [trace.name, Array.from(trace.x)])")
     assert {name for name, _ in series} == {"North", "South"}
     assert all(times == [0, 0.125, 0.75] for _, times in series)
+
+
+def inspect_fitted_regression(page):
+    beta = select_variable(page, "beta")
+    forest = beta.locator(".forest-plot")
+    expect(forest.locator(".point")).to_have_count(2)
+    expected = forest.evaluate("""el => {
+      const { id } = model.nodes.find(node => node.name === "beta");
+      return model.draws[id].posterior.forest.rows;
+    }""")
+    assert forest.evaluate("el => el.layout.yaxis.ticktext") == ["length", "width"]
+    assert forest.evaluate("el => el.data[1].x") == [row["median"] for row in expected]
+    assert forest.evaluate("el => el.data[0].x") == [
+        bound for row in expected for bound in (row["lower"], row["upper"], None)
+    ]
+    point = forest.locator(".point").nth(1)
+    point.scroll_into_view_if_needed()
+    box = point.bounding_box()
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    expect(coordinate_radio(beta, "feature", "width")).to_be_checked()
+    histogram = beta.locator(".draw-details .plot")
+    assert histogram.evaluate("""el => {
+      const { id } = model.nodes.find(node => node.name === "beta");
+      return el.data[0].x.every((value, i) => value === model.draws[id].posterior.values[1][i]);
+    }""")
+    page.get_by_role("group", name="Model view").get_by_role(
+        "button", name="Before fitting"
+    ).click()
+    expect(beta.get_by_text("Same marginal for each coordinate.")).to_be_visible()
 
 
 def inspect_group_only_relationships(page):
@@ -853,7 +946,7 @@ def test_moved_gallery_offline(tmp_path):
     features = {
         "Linear regression before fitting": None,
         "Hierarchical logistic regression": inspect_group_only_relationships,
-        "Two-feature regression": None,
+        "Two-feature regression": inspect_fitted_regression,
         "Linear relationships": None,
         "Grouped logistic relationships": None,
         "Fractional years": inspect_fractional_years,

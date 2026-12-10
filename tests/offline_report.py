@@ -20,7 +20,7 @@ from quickjs import Context
 
 import priorglass
 from examples.gallery.build import sample
-from examples.gallery.models import radon
+from examples.gallery.models import forest_counts, forest_draws, radon
 from priorglass import export_html, preview_export
 from priorglass._layout import _layout_script
 
@@ -35,6 +35,686 @@ def open_variable(page, name):
     page.get_by_role("searchbox", name="Filter variables").fill(name)
     page.get_by_role("navigation").get_by_role("button", name=name, exact=True).click()
     return page.get_by_role("dialog", name=name, exact=True)
+
+
+def coordinate_radios(panel, axis, name=None):
+    return panel.get_by_role("group", name=axis, exact=True).get_by_role(
+        "radio", name=name, exact=True
+    )
+
+
+def open_coordinate_detail(panel):
+    panel.get_by_role("button", name="At one coordinate", exact=True).click()
+
+
+def test_offline_verified_model_function_opens_its_curve_before_sampling(tmp_path):
+    with pm.Model() as model:
+        predictor = pm.Data("predictor", [-2.0, 0.5, 3.0])
+        pm.Deterministic("square", predictor**2)
+    report = export_html(model, tmp_path / "function.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "square")
+        chart = inspector.locator(".relationship-plot")
+        expect(chart).to_be_visible()
+        expect(inspector.locator("#details > section > h3").first).to_have_text("Relationship")
+        x, y = chart.evaluate("el => [el.data[0].x, el.data[0].y]")
+        assert x[0] == -2 and x[-1] == 3
+        np.testing.assert_allclose(y, np.square(x))
+        expect(inspector.get_by_text("Model function", exact=True).first).to_be_visible()
+        inspector.get_by_text("Close relationship plot", exact=True).press("Enter")
+        expect(chart).to_be_hidden()
+        page.keyboard.press("Escape")
+        inspector = open_variable(page, "square")
+        expect(chart).to_be_hidden()
+        inspector.get_by_text("Open relationship plot", exact=True).press("Enter")
+        expect(chart).to_be_visible()
+        browser.close()
+
+
+def test_offline_relationship_opening_respects_time_and_function_sources(tmp_path):
+    with pm.Model(coords={"time": [0.0, 0.5, 2.0]}) as model:
+        predictor = pm.Data("predictor", [-2.0, 0.5, 3.0], dims="time")
+        amplitude = pm.Flat("amplitude")
+        pm.Deterministic("signal", amplitude * predictor, dims="time")
+    draws = az.from_dict(
+        {
+            "prior": {"amplitude": np.array([[1.0, 2.0]])},
+            "posterior": {
+                "amplitude": np.array([[3.0, 4.0]]),
+                "signal": np.array([[[-6.0, 1.5, 9.0], [-8.0, 2.0, 12.0]]]),
+            },
+        },
+        coords={"time": [0.0, 0.5, 2.0]},
+        dims={"signal": ["time"]},
+    )
+    report = export_html(model, tmp_path / "signal.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "signal")
+        chart = inspector.locator(".relationship-plot")
+        paths = inspector.locator(".time-path-plot")
+        expect(paths).to_be_visible()
+        expect(chart).to_be_hidden()
+        model_view = page.get_by_role("group", name="Model view")
+        model_view.get_by_role("button", name="Before fitting").click()
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data.map(trace => trace.y.at(-1))") == [3, 6]
+        model_view.get_by_role("button", name="After fitting").click()
+        expect(paths).to_be_visible()
+        expect(chart).to_be_hidden()
+        inspector.get_by_text("Open relationship plot", exact=True).press("Enter")
+        expect(chart).to_be_visible()
+        assert chart.evaluate("el => el.data.map(trace => trace.y.at(-1))") == [9, 12]
+        selector = inspector.get_by_role("combobox", name="Function source")
+        selector.select_option(label="Prior functions")
+        page.keyboard.press("Escape")
+        inspector = open_variable(page, "signal")
+        expect(paths).to_be_visible()
+        expect(selector.locator("option:checked")).to_have_text("Prior functions")
+        assert chart.evaluate("el => el.data.map(trace => trace.y.at(-1))") == [3, 6]
+        browser.close()
+
+
+def test_offline_opening_uses_quantity_evidence_for_identical_values(tmp_path):
+    dims = ["district", "option"]
+    coords = {"district": ["East", "West"], "option": [41, 7, 19]}
+    with pm.Model(coords=coords) as model:
+        pm.Dirichlet("allocation", [1, 1, 1], dims=dims)
+        pm.Normal("ordinary", dims=dims)
+        risks = pm.Beta("risks", 1, 1, dims=dims)
+        pm.Bernoulli("trials", p=risks, observed=[[1, 0, 0], [1, 1, 0]], dims=dims)
+    original = np.array(
+        [
+            [[0.60, 0.30, 0.10], [0.15, 0.55, 0.30]],
+            [[0.65, 0.20, 0.15], [0.30, 0.40, 0.30]],
+        ]
+    )
+    saved = original[:, ::-1, :][:, :, [2, 0, 1]].transpose(0, 2, 1)[None]
+    names = ("ordinary", "risks", "allocation")
+    draws = az.from_dict(
+        {"posterior": {name: saved for name in names}},
+        coords={"district": ["West", "East"], "option": [19, 41, 7]},
+        dims={name: dims[::-1] for name in names},
+    )
+    report = export_html(model, tmp_path / "roles.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        for name in names:
+            inspector = open_variable(page, name)
+            plot = inspector.locator(".js-plotly-plot:visible").filter(
+                has=page.locator(".barlayer")
+            )
+            if name == "allocation":
+                expect(plot).to_be_visible()
+                for draw_number, expected in enumerate(original, 1):
+                    if draw_number == 2:
+                        coordinate_radios(inspector, "Retained draw", "Draw 2").check()
+                    assert plot.evaluate("el => el.layout.yaxis.range") == [0, 1]
+                    traces = plot.evaluate(
+                        "el => el.data.map(t => [t.name, Array.from(t.x, String), Array.from(t.y)])"
+                    )
+                    assert [trace[0] for trace in traces] == coords["district"]
+                    assert [trace[1] for trace in traces] == [["41", "7", "19"]] * 2
+                    np.testing.assert_allclose([trace[2] for trace in traces], expected)
+            else:
+                expect(plot).to_have_count(0)
+                table = inspector.get_by_role("table")
+                expect(table.get_by_role("rowheader")).to_have_text(coords["district"])
+                np.testing.assert_allclose(
+                    list(map(float, table.get_by_role("cell").all_inner_texts())),
+                    original[0].ravel(),
+                )
+            page.keyboard.press("Escape")
+        browser.close()
+
+
+def test_offline_forest_array_opens_in_model_order_for_both_joint_draws(tmp_path):
+    model, _ = forest_counts()
+    report = export_html(model, tmp_path / "forest.html", idata=forest_draws(model))
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "p")
+        plot = inspector.locator(".probability-plot")
+        expect(plot.locator(".barlayer .point")).to_have_count(6)
+        table = inspector.get_by_role("table").filter(has_text="ebony")
+        for draw, expected in enumerate(
+            [
+                [[0.60, 0.30, 0.10], [0.15, 0.55, 0.30]],
+                [[0.65, 0.20, 0.15], [0.30, 0.40, 0.30]],
+            ],
+            start=1,
+        ):
+            if draw == 2:
+                choice = re.compile(r"^Draw 2$", re.I)
+                inspector.get_by_role("radio", name=choice).or_(
+                    inspector.get_by_role("button", name=choice)
+                ).click()
+            expect(inspector.get_by_text(f"Posterior draw {draw} of 2 retained")).to_be_visible()
+            np.testing.assert_array_equal(
+                plot.evaluate("el => el.data.map(trace => trace.y)"), expected
+            )
+            assert plot.evaluate("el => el.layout.yaxis.range") == [0, 1]
+            inspector.get_by_role("button", name="Exact values").click()
+            expect(table).to_be_visible()
+            assert table.get_by_role("columnheader").all_inner_texts()[-3:] == [
+                "pine",
+                "oak",
+                "ebony",
+            ]
+            for name, values in zip(("North", "South"), expected, strict=True):
+                row = table.get_by_role("row").filter(has_text=name)
+                np.testing.assert_allclose(
+                    list(map(float, row.locator("td").all_inner_texts())), values
+                )
+            if draw == 1:
+                inspector.get_by_role("button", name="Probability plot").click()
+        cell = table.get_by_role("button", name="South / oak,")
+        cell.focus()
+        cell.press("Enter")
+        heading = inspector.get_by_role("heading", name="Posterior draws", exact=True)
+        expect(heading).to_be_focused()
+        assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x") == [
+            0.55,
+            0.4,
+        ]
+        page.keyboard.press("Escape")
+        inspector = open_variable(page, "p")
+        expect(heading).to_be_visible()
+        page.set_viewport_size({"width": 390, "height": 844})
+        inspector.get_by_role("button", name="Back to overview").press("Enter")
+        expect(cell).to_be_focused()
+        expect(cell).to_have_attribute("aria-current", "true")
+        expect(coordinate_radios(inspector, "Retained draw", "Draw 2")).to_be_checked()
+        assert cell.evaluate("el => getComputedStyle(el).outlineStyle") == "solid"
+        expect(table.get_by_role("rowheader", name="South")).to_be_visible()
+        expect(table.get_by_text("oak", exact=True).last).to_be_visible()
+        assert inspector.evaluate("el => el.scrollWidth <= el.clientWidth")
+        inspector.get_by_role("button", name="Probability plot").click()
+        expect(inspector.locator(".comparison-legend li")).to_have_text(["North", "South"])
+        expect(plot.locator(".barlayer .point")).to_have_count(6)
+        plot.evaluate("el => el.scrollIntoView({block: 'center'})")
+        box = plot.locator(".barlayer .trace").nth(1).locator(".point path").nth(1).bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        expect(heading).to_be_focused()
+        assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x") == [
+            0.55,
+            0.4,
+        ]
+        browser.close()
+
+
+def test_offline_small_matrix_uses_retained_medians_before_opening_a_histogram(tmp_path):
+    dims = ["district", "term"]
+    coords = {"district": ["East", "West"], "term": ["base", "change"]}
+    with pm.Model(coords=coords) as model:
+        pm.Normal("district_terms", dims=dims)
+    samples = np.zeros((1, 8, 2, 2))
+    samples[0, [0, 2, 4, 7]] = np.array([4.0, 8.0, 10.0, 43.0])[:, None, None]
+    samples += np.array([[0, 100], [200, 300]])
+    samples[:, :, 1, 0] = np.nan
+    idata = az.from_dict(
+        {"posterior": {"district_terms": samples}}, coords=coords, dims={"district_terms": dims}
+    )
+    report = export_html(model, tmp_path / "district.html", idata=idata, max_draws=4)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "district_terms")
+        table = inspector.get_by_role("table").filter(has_text="change")
+        expect(table).to_be_visible()
+        expect(inspector).to_contain_text(re.compile("median", re.I))
+        east = table.get_by_role("row").filter(has_text="East").locator("td")
+        assert list(map(float, east.all_inner_texts())) == [9, 109]
+        west = table.get_by_role("row").filter(has_text="West").locator("td")
+        assert re.search(r"missing|—|unavailable|no finite", west.first.inner_text(), re.I)
+        assert float(west.last.inner_text()) == 309
+        expect(inspector.get_by_text("8 supplied draws")).to_be_visible()
+        coordinate_radios(inspector, "Show", "Single draw").check()
+        inspector.get_by_role("spinbutton", name="Retained draw").fill("3")
+        assert list(map(float, east.all_inner_texts())) == [10, 110]
+        coordinate_radios(inspector, "Show", "Median").check()
+        assert list(map(float, east.all_inner_texts())) == [9, 109]
+        table.get_by_role("button", name="West / base, missing", exact=True).click()
+        expect(inspector.get_by_text("No plottable draws at this coordinate.")).to_be_visible()
+        browser.close()
+
+
+def test_offline_array_limits_and_first_populated_slice(tmp_path):
+    shapes = {
+        "singleton": (1, 3),
+        "matrix": (3, 4),
+        "wide": (3, 5),
+        "cube": (2, 2, 2),
+        "six": (6,),
+        "seven": (7,),
+        "long": (2000,),
+    }
+    dims = {name: [f"{name} axis {i}" for i in range(len(shape))] for name, shape in shapes.items()}
+    coords = {
+        axis: [f"level {index:04}" for index in range(size)]
+        for name, shape in shapes.items()
+        for axis, size in zip(dims[name], shape, strict=True)
+    }
+    coords[dims["seven"][0]] = list("ABCDEFG")
+    values = {
+        name: np.arange(np.prod(shape)).reshape(1, 1, *shape) for name, shape in shapes.items()
+    }
+    wide = np.broadcast_to(values["wide"], (1, 3, 3, 5)).astype(float).copy()
+    wide[0, :, 0] = np.nan
+    wide[0, 0, 1] = np.nan
+    wide[0, 2, 1] += 100
+    del values["wide"]
+    with pm.Model(coords=coords) as model:
+        for name, axes in dims.items():
+            pm.Flat(name, dims=axes)
+    idata = az.from_dict({"posterior": values, "prior": {"wide": wide}}, coords=coords, dims=dims)
+    report = export_html(model, tmp_path / "shapes.html", idata=idata)
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "singleton")
+        overview = inspector.locator(".draw-overview")
+        expect(overview.get_by_role("cell")).to_have_count(3)
+        expect(overview.locator(".draw-field")).to_have_text("singleton axis 0level 0000")
+        expect(overview.get_by_role("radio")).to_have_count(0)
+        inspector = open_variable(page, "matrix")
+        table = inspector.get_by_role("table")
+        expect(table.get_by_role("cell")).to_have_count(12)
+        assert list(map(int, table.get_by_role("cell").all_inner_texts())) == list(range(12))
+        inspector = open_variable(page, "wide")
+        table = inspector.get_by_role("table")
+        expect(table.get_by_role("cell")).to_have_count(5)
+        expect(coordinate_radios(inspector, "wide axis 0", "level 0001")).to_be_checked()
+        expect(coordinate_radios(inspector, "Retained draw", "Draw 2")).to_be_checked()
+        assert list(map(int, table.get_by_role("cell").all_inner_texts())) == list(range(5, 10))
+        coordinate_radios(inspector, "Retained draw", "Draw 3").check()
+        assert list(map(int, table.get_by_role("cell").all_inner_texts())) == list(range(105, 110))
+        open_coordinate_detail(inspector)
+        expect(coordinate_radios(inspector, "wide axis 0", "level 0001")).to_be_checked()
+        assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x") == [5, 105]
+        inspector = open_variable(page, "cube")
+        table = inspector.get_by_role("table", name="Draw values by cube axis 2")
+        coordinate_radios(inspector, "cube axis 0", "level 0001").check()
+        coordinate_radios(inspector, "cube axis 1", "level 0001").check()
+        assert list(map(int, table.get_by_role("cell").all_inner_texts())) == [6, 7]
+        inspector = open_variable(page, "six")
+        open_coordinate_detail(inspector)
+        expect(coordinate_radios(inspector, "six axis 0")).to_have_count(6)
+        inspector = open_variable(page, "seven")
+        open_coordinate_detail(inspector)
+        picker = inspector.get_by_role("combobox", name="seven axis 0")
+        picker.press("G")
+        expect(picker.locator("option:checked")).to_have_text("G")
+        plot = inspector.locator(".draw-details .plot")
+        assert plot.evaluate("el => el.data[0].x") == [6]
+        inspector = open_variable(page, "long")
+        plot = inspector.locator(".draw-details .plot")
+        expect(inspector.get_by_role("table")).to_have_count(0)
+        expect(plot).to_have_count(1)
+        picker = inspector.get_by_role("combobox", name="long axis 0")
+        picker.press("End")
+        expect(picker.locator("option:checked")).to_have_text("level 1999")
+        assert plot.evaluate("el => el.data[0].x") == [1999]
+        browser.close()
+
+
+@pytest.mark.parametrize("single", [True, False], ids=["fixed-label", "slice"])
+def test_offline_small_array_unmatched_setting_stays_unavailable(tmp_path, single):
+    sites = ["old"] if single else ["A", "B", "old"]
+    terms = ["a", "b", "c", "d", "e"]
+    with pm.Model(coords={"site": sites, "term": terms}) as model:
+        pm.Flat("levels", dims=("site", "term"))
+    values = np.arange(len(sites) * len(terms)).reshape(1, 1, len(sites), len(terms))
+    prior = xr.Dataset(
+        {"levels": (("chain", "draw", "site", "term"), values)},
+        coords={"site": sites, "term": terms},
+    )
+    posterior = (prior + 100).assign_coords(site=[*sites[:-1], "new"])
+    report = export_html(
+        model,
+        tmp_path / "levels.html",
+        idata=xr.DataTree.from_dict({"prior": prior, "posterior": posterior}),
+    )
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        toggle = page.get_by_role("group", name="Model view")
+        toggle.get_by_role("button", name="Before fitting").click()
+        inspector = open_variable(page, "levels")
+        if single:
+            inspector.get_by_role("button", name="old / b, 1", exact=True).click()
+        else:
+            coordinate_radios(inspector, "site", "old").check()
+        toggle.get_by_role("button", name="After fitting").click()
+        expect(
+            inspector.get_by_text(re.compile("selected coordinate is unavailable", re.I))
+        ).to_be_visible()
+        expect(
+            inspector.locator(".draw-details .plot:visible, .draw-overview-table:visible")
+        ).to_have_count(0)
+        toggle.get_by_role("button", name="Before fitting").click()
+        if single:
+            assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x") == [1]
+        else:
+            expect(coordinate_radios(inspector, "site", "old")).to_be_checked()
+        toggle.get_by_role("button", name="After fitting").click()
+        if single:
+            inspector.get_by_role("button", name="Use new", exact=True).press("Enter")
+            assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x") == [101]
+        else:
+            coordinate_radios(inspector, "site", "new").check()
+            table = inspector.get_by_role("table")
+            assert list(map(int, table.get_by_role("cell").all_inner_texts())) == list(
+                range(110, 115)
+            )
+        browser.close()
+
+
+def test_offline_custom_distribution_named_dirichlet_opens_on_coefficient_intervals(tmp_path):
+    with pm.Model(coords={"term": ["a", "b", "c"]}) as model:
+        pm.CustomDist(
+            "coefficients",
+            class_name="Dirichlet",
+            logp=lambda x: pm.logp(pm.Normal.dist(), x),
+            dims="term",
+        )
+    draws = az.from_dict(
+        {"posterior": {"coefficients": np.arange(12.0).reshape(1, 4, 3)}},
+        coords={"term": ["a", "b", "c"]},
+        dims={"coefficients": ["term"]},
+    )
+    report = export_html(model, tmp_path / "coefficients.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "coefficients")
+        forest = inspector.locator(".forest-plot")
+        expect(forest).to_be_visible()
+        assert forest.evaluate("el => el.data[1].x") == [4.5, 5.5, 6.5]
+        assert forest.evaluate("el => el.data[0].x") == [0, 9, None, 1, 10, None, 2, 11, None]
+        expect(inspector.get_by_text("Incomplete or invalid probability vector.")).to_have_count(0)
+        browser.close()
+
+
+def test_offline_probability_arrays_keep_joint_draws_and_check_full_vectors(tmp_path):
+    coords = {
+        "option": ["a", "b", "c"],
+        "location": ["left", "right"],
+        "category": list("abcdefghijklm"),
+        "district": ["Coastal", "East", "North", "West"],
+        "response": list("ABCDEFG"),
+        "setting": ["Indoors", "Outside"],
+    }
+    dims = {
+        "mix": ["option"],
+        "by_location": ["location", "category"],
+        "by_district": ["district", "response"],
+        "by_setting": ["location", "setting", "option"],
+    }
+    with pm.Model(coords=coords) as model:
+        pm.Dirichlet("mix", np.ones(3), dims=dims["mix"])
+        pm.Dirichlet("by_location", np.ones(13), dims=dims["by_location"])
+        pm.Dirichlet("by_district", np.ones(7), dims=dims["by_district"])
+        pm.Dirichlet("by_setting", np.ones(3), dims=dims["by_setting"])
+    mixture = [[0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8], [0.8, 0.1, 0.1], [0.2, 1.2, -0.4]]
+    assert np.median(mixture, axis=0).sum() != 1
+    weights = np.arange(1.0, 14.0) / 91
+    missing_last = weights.copy()
+    missing_last[-1] = np.nan
+    expected_districts = np.array([np.roll(np.arange(1, 8), offset) / 28 for offset in range(4)])
+    expected_settings = np.array(
+        [[0.5, 0.3, 0.2], [0.2, 0.5, 0.3], [0.3, 0.2, 0.5], [0.1, 0.2, 0.7]]
+    )
+    draws = az.from_dict(
+        {
+            "posterior": {
+                "mix": np.asarray([mixture]),
+                "by_district": expected_districts[None, None],
+                "by_setting": expected_settings.reshape(1, 1, 2, 2, 3),
+            },
+            "prior": {
+                "by_location": np.asarray(
+                    [[[missing_last, weights[::-1]], [weights, weights[::-1]]]]
+                )
+            },
+        },
+        coords=coords,
+        dims=dims,
+    )
+    report = export_html(model, tmp_path / "probabilities.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "mix")
+        expect(inspector.locator(".forest-plot")).to_have_count(0)
+        plot = inspector.locator(".probability-plot")
+        assert plot.evaluate("el => el.data[0].y") == mixture[0]
+        inspector.get_by_role("button", name="Exact values").click()
+        table = inspector.get_by_role("table")
+        assert list(map(float, table.get_by_role("cell").all_inner_texts())) == mixture[0]
+        inspector.get_by_role("spinbutton", name="Retained draw").fill("5")
+        expect(inspector.get_by_text("Incomplete or invalid probability vector.")).to_be_visible()
+        assert list(map(float, table.get_by_role("cell").all_inner_texts())) == mixture[-1]
+        table.get_by_role("button", name="b, 1.2").click()
+        assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x").pop() == 1.2
+        inspector = open_variable(page, "by_location")
+        plot = inspector.locator(".probability-plot")
+        expect(
+            inspector.get_by_text("Incomplete or invalid probability vector at left.")
+        ).to_be_visible()
+        expect(inspector.locator(".comparison-legend li")).to_have_text(["left (invalid)", "right"])
+        assert plot.evaluate("el => el.data.map(trace => trace.name)") == ["right"]
+        np.testing.assert_array_equal(plot.evaluate("el => el.data[0].y"), weights[::-1][:12])
+        category = inspector.get_by_role("combobox", name="Category range")
+        category.select_option(label="m")
+        np.testing.assert_array_equal(plot.evaluate("el => el.data[0].y"), [weights[0]])
+        assert plot.evaluate("el => el.layout.yaxis.range") == [0, 1]
+        inspector.get_by_role("button", name="Exact values").click()
+        table = inspector.get_by_role("table", name="Draw values by location and category")
+        expect(table.get_by_role("rowheader")).to_have_text(["left", "right"])
+        expect(table.get_by_role("button", name="left / m, missing")).to_have_text("—")
+        coordinate_radios(inspector, "Retained draw", "Draw 2").check()
+        np.testing.assert_allclose(
+            list(map(float, table.get_by_role("cell").all_inner_texts())), weights[[-1, 0]]
+        )
+        expect(inspector.get_by_text("Incomplete or invalid probability vector")).to_be_hidden()
+        inspector = open_variable(page, "by_district")
+        plot = inspector.locator(".probability-plot")
+        expect(plot.locator(".barlayer .point")).to_have_count(7)
+        np.testing.assert_array_equal(plot.evaluate("el => el.data[0].y"), expected_districts[0])
+        coordinate_radios(inspector, "district", "West").check()
+        np.testing.assert_array_equal(plot.evaluate("el => el.data[0].y"), expected_districts[-1])
+        inspector = open_variable(page, "by_setting")
+        plot = inspector.locator(".probability-plot")
+        expect(plot.locator(".barlayer .point")).to_have_count(12)
+        assert plot.evaluate("el => el.data.map(trace => trace.name)") == [
+            "left · Indoors",
+            "left · Outside",
+            "right · Indoors",
+            "right · Outside",
+        ]
+        np.testing.assert_array_equal(
+            plot.evaluate("el => el.data.map(trace => trace.y)"), expected_settings
+        )
+        inspector.get_by_role("button", name="Exact values").click()
+        inspector.get_by_role("button", name="right / Outside / c, 0.7").press("Enter")
+        assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x") == [0.7]
+        browser.close()
+
+
+def test_offline_array_overview_uses_only_published_draws_and_literal_labels(tmp_path):
+    model, _ = forest_counts()
+    idata = forest_draws(model)
+    reports = [
+        export_html(model, tmp_path / "unsampled.html"),
+        export_html(model, tmp_path / "zero.html", idata=idata, max_draws=0),
+        export_html(model, tmp_path / "withheld.html", idata=idata, publish={}),
+    ]
+    positional = export_html(
+        model, tmp_path / "positional.html", idata=idata, publish={"posterior": ["p"]}
+    )
+    literal = '<svg onload="window.renderedLabel = true">'
+    with pm.Model(coords={"stand": [literal, "Other"], "term": ["a", "b"]}) as synthetic:
+        pm.Dirichlet("levels", [1, 1], dims=("stand", "term"))
+    labels = {"stand": [literal, "Other"], "term": ["a", "b"]}
+    draws = az.from_dict(
+        {"posterior": {"levels": np.array([[[[0.2, 0.8], [0.4, 0.6]]]])}},
+        coords=labels,
+        dims={"levels": ["stand", "term"]},
+    )
+    labeled = export_html(synthetic, tmp_path / "literal.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        for report in reports:
+            page.goto(report.as_uri())
+            inspector = open_variable(page, "p")
+            expect(inspector.locator(".draw-overview")).to_have_count(0)
+            expect(inspector.locator(".probability-plot")).to_have_count(0)
+            expect(inspector.get_by_role("heading", name="Model distribution")).to_be_visible()
+        page.goto(positional.as_uri())
+        inspector = open_variable(page, "p")
+        assert inspector.locator(".probability-plot").evaluate(
+            "el => el.data.map(trace => [trace.name, trace.x])"
+        ) == [["0", ["0", "1", "2"]], ["1", ["0", "1", "2"]]]
+        inspector.get_by_role("button", name="Exact values").click()
+        table = inspector.get_by_role("table")
+        expect(table.get_by_role("rowheader")).to_have_text(["0", "1"])
+        expect(table.get_by_role("columnheader")).to_have_text(["forest / species", "0", "1", "2"])
+        assert list(map(float, table.get_by_role("cell").all_inner_texts())) == [
+            0.6,
+            0.3,
+            0.1,
+            0.15,
+            0.55,
+            0.3,
+        ]
+        for label in ("South", "North", "pine", "oak", "ebony"):
+            assert label not in page.locator("#model-data").text_content()
+        page.goto(labeled.as_uri())
+        inspector = open_variable(page, "levels")
+        expect(inspector.locator(".comparison-legend li").first).to_have_text(literal)
+        inspector.get_by_role("button", name="Exact values").click()
+        expect(inspector.get_by_role("rowheader", name=literal)).to_be_visible()
+        assert not page.evaluate("window.renderedLabel")
+        expect(inspector.get_by_role("table").locator("svg")).to_have_count(0)
+        browser.close()
+
+
+def test_offline_category_paths_open_at_actual_times_and_offer_a_joint_distribution(tmp_path):
+    times = [0.0, 0.5, 2.75]
+    categories = [41, 7, 19]
+    original = np.array([[0.2, 0.3, 0.5], [0.4, 0.25, 0.35], [0.15, 0.6, 0.25]])
+    with pm.Model(coords={"elapsed_time": times, "time": categories}) as model:
+        pm.Dirichlet("allocations", [1, 1, 1], dims=("elapsed_time", "time"))
+        pm.Dirichlet("single_allocation", [1, 1, 1], dims="time")
+    draws = az.from_dict(
+        {
+            "posterior": {
+                "allocations": original[::-1, :][:, [2, 0, 1]].T[None, None],
+                "single_allocation": original[0, [2, 0, 1]][None, None],
+            }
+        },
+        coords={"elapsed_time": times[::-1], "time": [19, 41, 7]},
+        dims={"allocations": ["time", "elapsed_time"], "single_allocation": ["time"]},
+    )
+    report = export_html(model, tmp_path / "time-probabilities.html", idata=draws)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "allocations")
+        paths = inspector.locator(".time-path-plot")
+        expect(paths.locator(".scatterlayer")).to_be_visible()
+        plotted = paths.evaluate("el => el.data.map(trace => [trace.name, trace.x, trace.y])")
+        assert [trace[0] for trace in plotted] == list(map(str, categories))
+        assert [trace[1] for trace in plotted] == [times] * 3
+        np.testing.assert_array_equal([trace[2] for trace in plotted], original.T)
+        inspector.get_by_role("button", name="Category probabilities at one time").press("Enter")
+        coordinate_radios(inspector, "elapsed_time", "2.75").check()
+        probability = inspector.locator(".probability-plot")
+        assert probability.evaluate("el => el.data[0].x") == list(map(str, categories))
+        np.testing.assert_array_equal(probability.evaluate("el => el.data[0].y"), original[-1])
+        inspector.get_by_role("button", name="Exact values").press("Enter")
+        values = inspector.get_by_role("table", name="Draw values by time")
+        np.testing.assert_array_equal(
+            list(map(float, values.get_by_role("cell").all_inner_texts())), original[-1]
+        )
+        inspector.get_by_role("button", name="Over time", exact=True).press("Enter")
+        expect(paths).to_be_visible()
+        inspector = open_variable(page, "single_allocation")
+        expect(inspector.locator(".time-path-plot")).to_have_count(0)
+        chart = inspector.locator(".probability-plot")
+        np.testing.assert_array_equal(chart.evaluate("el => el.data[0].y"), original[0])
+        browser.close()
+
+
+def test_offline_group_matrix_panels_keep_full_posterior_intervals_after_thinning(tmp_path):
+    labels = {"branch": ["East", "West"], "coefficient": ["Baseline", "Shift"]}
+    with pm.Model(coords=labels) as model:
+        branch = pm.Data("index", [0, 1, 1, 0])
+        appointment = pm.Data("appointment", [0, 0, 1, 1])
+        coefficients = pm.Normal("coefficients", dims=("branch", "coefficient"))
+        pm.Deterministic(
+            "prediction", coefficients[branch, 0] + coefficients[branch, 1] * appointment
+        )
+    original = np.array(
+        [
+            [[2.0, -0.5], [4.0, 0.25]],
+            [[2.2, -0.2], [4.5, 0.5]],
+            [[2.3, -0.1], [4.8, 0.75]],
+            [[2.4, 0.1], [6.4, 1.0]],
+            [[2.5, 0.4], [6.5, 1.3]],
+            [[4.5, 0.5], [6.7, 1.4]],
+        ]
+    )
+    draws = az.from_dict(
+        {"posterior": {"coefficients": original[:, ::-1, ::-1].transpose(0, 2, 1)[None]}},
+        coords={name: choices[::-1] for name, choices in labels.items()},
+        dims={"coefficients": ["coefficient", "branch"]},
+    )
+    report = export_html(model, tmp_path / "panels.html", idata=draws, max_draws=3)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True)
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "coefficients")
+        expect(inspector.locator(".coefficient-panel h4")).to_have_text(labels["coefficient"])
+        for i in range(2):
+            chart = inspector.locator(".coefficient-plot").nth(i)
+            assert chart.evaluate("el => el.layout.yaxis.ticktext") == labels["branch"]
+            points, intervals = chart.evaluate(
+                "el => [el.data[1].x, el.data[0].x.filter(value => value != null)]"
+            )
+            np.testing.assert_array_equal(points, np.median(original[:, :, i], axis=0))
+            np.testing.assert_array_equal(
+                np.reshape(intervals, (2, 2)),
+                [hdi(series, prob=0.94) for series in original[:, :, i].T],
+            )
+        inspector.get_by_role("button", name="Exact values").click()
+        table = inspector.get_by_role("table")
+        table.get_by_role("button", name="West / Shift,", exact=False).press("Enter")
+        assert inspector.locator(".draw-details .plot").evaluate("el => el.data[0].x") == [
+            0.25,
+            0.75,
+            1.4,
+        ]
+        browser.close()
 
 
 def assert_graph_fits(graph):
@@ -67,7 +747,7 @@ def test_offline_measurement_pairs_positional_errors_with_each_draw_source(tmp_p
         page.goto(report.as_uri())
         inspector = open_variable(page, "reading")
         panel = inspector.locator("section", has_text="Measurement by region")
-        panel.get_by_role("combobox", name="region").select_option(label="East")
+        coordinate_radios(panel, "region", "East").check()
         views = page.get_by_role("group", name="Model view")
         for view, source, estimate in [
             ("After fitting", "Posterior", "8"),
@@ -76,6 +756,13 @@ def test_offline_measurement_pairs_positional_errors_with_each_draw_source(tmp_p
             views.get_by_role("button", name=view).click()
             expect(panel.locator("dd")).to_have_text(["9", "0.75", estimate])
             expect(panel.get_by_role("status")).to_have_text(f"{source} draw 1 of 1 retained")
+            chart = panel.locator(".measurement-plot")
+            assert chart.evaluate(
+                "el => [el.data[0].x, el.data[0].y, el.data[0].error_y.array]"
+            ) == [["West", "East"], [6, 9], [0.25, 0.75]]
+            assert chart.evaluate("el => el.data[1].y") == (
+                [7, 8] if source == "Posterior" else [1, 2]
+            )
         browser.close()
 
 
@@ -112,9 +799,8 @@ def test_offline_categorical_prior_fallback_in_a_fitted_graph(tmp_path):
         )
         expect(status).to_have_text("Prior draw 1 of 1 retained")
         expect(table.locator("tbody th")).to_have_text(["oak", "pine"])
-        row = inspector.get_by_role("combobox", name="site")
         for label, probabilities in [("South", [0.25, 0.75]), ("North", [0.6, 0.4])]:
-            row.select_option(label=label)
+            coordinate_radios(inspector, "site", label).check()
             cells = table.locator("tbody td:last-child").all_text_contents()
             np.testing.assert_allclose(list(map(float, cells)), probabilities)
         browser.close()
@@ -212,22 +898,23 @@ def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path)
         }"""
         assert page.evaluate(fitted_card) == ["feature=width", "Posterior draws", ["4", "6"]]
         inspector = open_variable(page, "coef")
-        feature = inspector.get_by_role("combobox", name="feature")
-        feature.select_option(label="width")
+        open_coordinate_detail(inspector)
+        feature = coordinate_radios(inspector, "feature", "width")
+        feature.check()
         before.click()
         expect(inspector.get_by_role("heading", name="coef")).to_be_visible()
         assert page.evaluate(fitted_card)[1] == "Shared prior · density"
-        expect(feature.locator("option:checked")).to_have_text("width")
+        expect(feature).to_be_checked()
         assert inspector.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x") == [20, 21]
         after.focus()
         page.keyboard.press("Space")
         expect(after).to_be_focused()
-        expect(feature.locator("option:checked")).to_have_text("width")
+        expect(feature).to_be_checked()
         assert page.evaluate(fitted_card) == ["feature=width", "Posterior draws", ["4", "6"]]
         assert graph.evaluate(geometry) == initial
         page.set_viewport_size({"width": 390, "height": 844})
         expect(inspector.get_by_role("button", name="Close")).to_be_in_viewport()
-        expect(feature.locator("option:checked")).to_have_text("width")
+        expect(feature).to_be_checked()
         page.wait_for_function(
             """() => [...document.querySelectorAll(".js-plotly-plot")].every(
                 plot => plot._fullLayout.width === plot.clientWidth
@@ -235,7 +922,7 @@ def test_offline_fitting_views_switch_whole_graph_and_individual_nodes(tmp_path)
         )
         assert graph.evaluate(geometry) == initial
         page.set_viewport_size({"width": 1280, "height": 900})
-        expect(feature.locator("option:checked")).to_have_text("width")
+        expect(feature).to_be_checked()
         assert graph.evaluate(geometry) == initial
 
         for name in ("a", "b"):
@@ -341,7 +1028,6 @@ def test_offline_leaving_an_expanded_posterior_only_relationship(tmp_path):
         normal_width = inspector.bounding_box()["width"]
         assert normal_width > 400
         expect(inspector.locator(".equation-lines")).to_have_count(0)
-        inspector.get_by_text("Open relationship plot", exact=True).click()
         inspector.get_by_role("button", name="Expand plot").click()
         expanded_width = inspector.bounding_box()["width"]
         assert expanded_width > normal_width
@@ -365,7 +1051,7 @@ def test_offline_leaving_an_expanded_posterior_only_relationship(tmp_path):
         expect(inspector.get_by_role("button", name="Shrink plot")).to_be_visible()
         assert inspector.bounding_box()["width"] == expanded_width
 
-        inspector.get_by_text("Open relationship plot", exact=True).click()
+        inspector.get_by_text("Close relationship plot", exact=True).click()
         expect(plot).to_be_hidden()
         assert inspector.bounding_box()["width"] == normal_width
         inspector.get_by_text("Open relationship plot", exact=True).click()
@@ -467,17 +1153,18 @@ def test_offline_fitting_matches_axis_positions_and_explains_empty_groups(tmp_pa
 
         before.click()
         inspector = open_variable(page, "coef")
-        inspector.get_by_label("Axis 1", exact=True).select_option(label="1")
+        coordinate_radios(inspector, "Axis 1", "1").check()
         after.click()
-        expect(inspector.get_by_label("coef_dim_0", exact=True)).to_have_value("1")
+        expect(coordinate_radios(inspector, "coef_dim_0", "1")).to_be_checked()
         hist = inspector.locator(".js-plotly-plot").last
         assert hist.evaluate("el => el.data[0].x") == [110, 111]
 
         inspector = open_variable(page, "repeated")
-        site = inspector.get_by_label("site", exact=True)
-        site.select_option(index=1)
+        open_coordinate_detail(inspector)
+        site = coordinate_radios(inspector, "site").nth(1)
+        site.check()
         after.click()
-        expect(site).to_have_value("1")
+        expect(site).to_be_checked()
         hist = inspector.locator(".js-plotly-plot").last
         assert hist.evaluate("el => el.data[0].x") == [10, 11]
         compare = inspector.get_by_role("checkbox", name="Compare prior and posterior")
@@ -488,12 +1175,11 @@ def test_offline_fitting_matches_axis_positions_and_explains_empty_groups(tmp_pa
         compare.uncheck()
         before.click()
         expect(status).to_contain_text("selected coordinate is unavailable")
-        site.select_option(index=1)
+        site.check()
         assert hist.evaluate("el => el.data[0].x") == [-110, -111]
         after.click()
 
         inspector = open_variable(page, "root")
-        inspector.get_by_text("Open relationship plot").click()
         choice = inspector.get_by_label("idx", exact=True)
         chart = inspector.locator(".relationship-plot")
         status = inspector.get_by_role("status")
@@ -532,17 +1218,18 @@ def test_offline_transposed_draw_axes_keep_the_same_matrix_cell(tmp_path, operat
         if operation == "switch":
             toggle.get_by_role("button", name="Before fitting").click()
         inspector = open_variable(page, "matrix")
-        origin = inspector.get_by_label("origin", exact=True)
-        destination = inspector.get_by_label("destination", exact=True)
-        origin.select_option(label="1")
-        destination.select_option(label="0")
+        open_coordinate_detail(inspector)
+        origin = coordinate_radios(inspector, "origin", "1")
+        destination = coordinate_radios(inspector, "destination", "0")
+        origin.check()
+        destination.check()
         chart = inspector.locator(".js-plotly-plot").last
         if operation == "switch":
             assert chart.evaluate("el => el.data[0].x") == [3, 13]
             toggle.get_by_role("button", name="After fitting").click()
             assert chart.evaluate("el => el.data[0].x") == [103, 113]
-            expect(origin.locator("option:checked")).to_have_text("1")
-            expect(destination.locator("option:checked")).to_have_text("0")
+            expect(origin).to_be_checked()
+            expect(destination).to_be_checked()
         else:
             # Saved dimension names identify this cell across sources. Neither
             # dimension identifies a model axis for a coordinate-specific prior.
@@ -575,11 +1262,12 @@ def test_offline_switch_preserves_shared_axis_when_other_axis_is_renamed(tmp_pat
         toggle = page.get_by_role("group", name="Model view")
         toggle.get_by_role("button", name="Before fitting").click()
         inspector = open_variable(page, "m")
-        origin = inspector.get_by_label("origin", exact=True)
-        origin.select_option(label="B")
+        open_coordinate_detail(inspector)
+        origin = coordinate_radios(inspector, "origin", "B")
+        origin.check()
         toggle.get_by_role("button", name="After fitting").click()
         # Both datasets still identify this axis by its saved name and labels.
-        assert origin.locator("option:checked").text_content() == "B"
+        expect(origin).to_be_checked()
         browser.close()
 
 
@@ -606,16 +1294,17 @@ def test_offline_comparison_matches_only_identifiable_saved_rows(tmp_path):
         page = playwright.chromium.launch().new_page(offline=True)
         page.goto(report.as_uri())
         inspector = open_variable(page, "weights")
+        open_coordinate_detail(inspector)
         inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
-        component = inspector.get_by_label("component", exact=True)
         chart = inspector.locator(".plot").last
-        component.select_option(label="length")
+        coordinate_radios(inspector, "component", "length").check()
         assert chart.evaluate("el => el.data.map(trace => trace.x)") == [[1], [101]]
-        component.select_option(label="other")
+        coordinate_radios(inspector, "component", "other").check()
         expect(chart).to_be_hidden()
 
         # xarray displays offsets 0 and 1 for both unlabelled sources, even after reordering.
         inspector = open_variable(page, "unlabelled")
+        open_coordinate_detail(inspector)
         chart = inspector.locator(".plot").last
         assert chart.evaluate("el => el.data[0].x") == [104]
         inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
@@ -638,8 +1327,10 @@ def test_offline_model_prior_matches_arviz_matrix_cell_after_transpose(tmp_path)
         page = browser.new_page(offline=True)
         page.goto(report.as_uri())
         inspector = open_variable(page, "matrix")
-        inspector.get_by_label("matrix_dim_0", exact=True).select_option(label="1")
-        inspector.get_by_label("matrix_dim_1", exact=True).select_option(label="0")
+        open_coordinate_detail(inspector)
+        panel = inspector.locator(".draw-details")
+        coordinate_radios(panel, "matrix_dim_0", "1").check()
+        coordinate_radios(panel, "matrix_dim_1", "0").check()
         inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
         chart = inspector.locator(".js-plotly-plot").last
         prior, posterior = chart.evaluate("el => el.data.map(({name, x, y}) => ({name, x, y}))")
@@ -682,7 +1373,7 @@ def test_offline_one_based_draws_follow_the_selected_model_element(
         toggle = page.get_by_role("group", name="Model view")
         toggle.get_by_role("button", name="Before fitting").click()
         inspector = open_variable(page, "weight")
-        inspector.get_by_label(model_dim or "Axis 1", exact=True).select_option(index=1)
+        coordinate_radios(inspector, model_dim or "Axis 1").nth(1).check()
         toggle.get_by_role("button", name="After fitting").click()
         panel = inspector.locator("section").filter(
             has=page.get_by_role("heading", name="Posterior draws", exact=True)
@@ -694,9 +1385,9 @@ def test_offline_one_based_draws_follow_the_selected_model_element(
         assert prior["name"] == "Model prior"
         assert prior["x"][np.argmax(prior["y"])] == pytest.approx(50)
         assert posterior["x"] == samples[0, :, 1].tolist()
-        expect(panel.get_by_label(axis, exact=True).locator("option:checked")).to_have_text(
-            "1" if model_labels is not None else "2"
-        )
+        expect(
+            coordinate_radios(panel, axis, "1" if model_labels is not None else "2")
+        ).to_be_checked()
         browser.close()
 
 
@@ -721,11 +1412,11 @@ def test_offline_transposed_rectangular_posterior_without_prior(tmp_path):
             "aria-pressed", "true"
         )
         inspector = open_variable(page, "matrix")
-        inspector.get_by_label("origin", exact=True).select_option(label="1")
-        inspector.get_by_label("destination", exact=True).select_option(label="0")
+        open_coordinate_detail(inspector)
+        coordinate_radios(inspector, "origin", "1").check()
+        coordinate_radios(inspector, "destination", "0").check()
         assert inspector.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x") == expected
         line = open_variable(page, "line")
-        line.get_by_text("Open relationship plot").click()
         chart = line.locator(".relationship-plot")
         expect(chart.locator(".scatterlayer")).to_be_visible()
         assert chart.evaluate("el => el.data.map(trace => trace.y.at(-1))") == expected
@@ -753,13 +1444,14 @@ def test_offline_fitting_matches_dated_coordinates_across_formats(tmp_path):
         after = toggle.get_by_role("button", name="After fitting")
         before.click()
         inspector = open_variable(page, "rate")
-        selectors = inspector.get_by_label("date", exact=True)
-        selectors.select_option(label="2026-01-02 00:00:00")
+        coordinate_radios(inspector, "date", "2026-01-02 00:00:00").check()
         after.click()
         inspector.get_by_text("At one coordinate", exact=True).click()
-        expect(selectors.last.locator("option:checked")).to_have_text(
-            re.compile(r"^2026-01-02(?:[T ]|$)")
-        )
+        expect(
+            coordinate_radios(
+                inspector.locator(".draw-details"), "date", re.compile(r"^2026-01-02(?:[T ]|$)")
+            )
+        ).to_be_checked()
         histogram = inspector.locator(".js-plotly-plot").last
         assert histogram.evaluate("el => el.data[0].x") == [110, 111]
         inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
@@ -771,7 +1463,7 @@ def test_offline_fitting_matches_dated_coordinates_across_formats(tmp_path):
         assert prior["x"][np.argmax(prior["y"])] == pytest.approx(100.0)
         assert traces[1]["x"] == [110, 111]
         before.click()
-        expect(selectors.locator("option:checked")).to_have_text("2026-01-02 00:00:00")
+        expect(coordinate_radios(inspector, "date", "2026-01-02 00:00:00")).to_be_checked()
         browser.close()
 
 
@@ -867,7 +1559,7 @@ def test_offline_coordinate_identity_in_fitting_views(tmp_path, model_coords, dr
         chart = posterior_panel.locator(".plot")
         for index, (mean, draws) in enumerate([(0, [10, 11]), (100, [110, 111])]):
             toggle.get_by_role("button", name="Before fitting").click()
-            inspector.get_by_label("site", exact=True).select_option(index=index)
+            coordinate_radios(inspector, "site").nth(index).check()
             toggle.get_by_role("button", name="After fitting").click()
             coordinate_view = inspector.locator(
                 ".plot-disclosure:not([open]) > summary", has_text="At one coordinate"
@@ -875,8 +1567,12 @@ def test_offline_coordinate_identity_in_fitting_views(tmp_path, model_coords, dr
             if coordinate_view.count():
                 coordinate_view.click()
             expect(chart).to_be_visible()
+            compare = inspector.get_by_role("checkbox", name="Compare prior and posterior")
+            if index:
+                expect(compare).to_be_checked()
+                compare.uncheck()
             assert chart.evaluate("el => el.data[0].x") == draws
-            inspector.get_by_role("checkbox", name="Compare prior and posterior").check()
+            compare.check()
             traces = chart.evaluate("el => el.data.map(({name, x, y}) => ({name, x, y}))")
             assert [trace["name"] for trace in traces] == ["Model prior", "Posterior draws"]
             prior, fitted = traces
@@ -942,7 +1638,7 @@ def test_offline_fitting_explains_unmatched_coordinate(tmp_path, model_labels, s
         toggle = page.get_by_role("group", name="Model view")
         toggle.get_by_role("button", name="Before fitting").click()
         inspector = open_variable(page, "rate")
-        inspector.get_by_label("site", exact=True).select_option(index=1)
+        coordinate_radios(inspector, "site").nth(1).check()
         toggle.get_by_role("button", name="After fitting").click()
         posterior = inspector.locator("section").filter(
             has=page.get_by_role("heading", name="Posterior draws", exact=True)
@@ -951,7 +1647,7 @@ def test_offline_fitting_explains_unmatched_coordinate(tmp_path, model_labels, s
             "selected coordinate is unavailable"
         )
         expect(posterior.locator(".plot")).to_be_hidden()
-        posterior.get_by_label("site", exact=True).select_option(index=1)
+        coordinate_radios(posterior, "site").nth(1).check()
         assert posterior.locator(".plot").evaluate("el => el.data[0].x") == [110, 111]
         posterior.get_by_role("checkbox", name="Compare prior and posterior").check()
         expect(posterior.get_by_role("status")).to_contain_text("needed at this coordinate")
@@ -1258,8 +1954,11 @@ def test_offline_review_views(tmp_path):
         inspector.get_by_role("button", name="south", exact=True).click()
         page.keyboard.press("Escape")
         inspector = open_variable(page, "alpha")
-        coordinates = inspector.get_by_role("combobox", name="county", exact=True)
-        expect(coordinates.locator("option:checked")).to_have_text(["south", "south"])
+        south = coordinate_radios(inspector, "county", "south")
+        north = coordinate_radios(inspector, "county", "north")
+        expect(south).to_have_count(2)
+        expect(south.first).to_be_checked()
+        expect(south.last).to_be_checked()
         forest = inspector.locator(".forest-plot")
         expect(forest.locator(".point")).to_have_count(2)
         assert page.evaluate("""() => {
@@ -1268,20 +1967,20 @@ def test_offline_review_views(tmp_path):
         }""") == ["county=north (1 of 2)", "county × 2", "forest"]
         view = page.get_by_role("group", name="Model view")
         view.get_by_role("button", name="Before fitting").click()
-        expect(coordinates.locator("option:checked")).to_have_text("south")
-        coordinates.select_option(label="north")
+        expect(south).to_be_checked()
+        north.check()
         view.get_by_role("button", name="After fitting").click()
-        expect(coordinates.locator("option:checked")).to_have_text(["north", "north"])
+        expect(north.first).to_be_checked()
+        expect(north.last).to_be_checked()
         draws_plot = inspector.locator(".js-plotly-plot").last
         assert draws_plot.evaluate("el => el.data[0].x") == [1, 1.5]
-        coordinates.last.select_option(label="south")
-        expect(coordinates.locator("option:checked")).to_have_text(["south", "south"])
+        south.last.check()
+        expect(south.first).to_be_checked()
+        expect(south.last).to_be_checked()
         assert draws_plot.evaluate("el => el.data[0].x") == [2, 2.5]
         page.keyboard.press("Escape")
 
         inspector = open_variable(page, "coefficient")
-        expect(inspector.locator(".forest-plot")).to_have_count(0)
-        inspector.get_by_text("Open forest plot").click()
         expect(inspector.locator(".forest-plot .point")).to_have_count(2)
         page.keyboard.press("Escape")
 
@@ -1333,14 +2032,12 @@ def test_offline_group_counts_only_share_selection_with_matching_relationships(t
         page.keyboard.press("Escape")
 
         named = open_variable(page, "site_wait")
-        named.get_by_text("Open relationship plot", exact=True).click()
         expect(
             named.get_by_role("combobox", name="site_idx").locator("option:checked")
         ).to_have_text("West")
         page.keyboard.press("Escape")
 
         unnamed = open_variable(page, "other_wait")
-        unnamed.get_by_text("Open relationship plot", exact=True).click()
         selector = unnamed.get_by_role("combobox", name="site_idx")
         expect(selector.locator("option:checked")).to_have_text("0")
         selector.select_option(label="1")
@@ -1379,7 +2076,9 @@ def test_offline_large_forest_keeps_axis_and_group_in_sync(tmp_path):
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(report.as_uri())
         alpha = open_variable(page, "alpha")
-        expect(alpha.get_by_role("combobox", name="county")).to_have_value("84")
+        expect(alpha.get_by_role("combobox", name="county").locator("option:checked")).to_have_text(
+            "County 00"
+        )
         chart = alpha.locator(".forest-plot")
         expect(chart.locator(".ytick").first).to_have_text("County 00")
         assert chart.evaluate("el => el.data[1].marker.color.indexOf('#aa4100')") == 0
@@ -1396,12 +2095,16 @@ def test_offline_large_forest_keeps_axis_and_group_in_sync(tmp_path):
         point = chart.locator(".point").last.bounding_box()
         assert point is not None
         page.mouse.click(point["x"] + point["width"] / 2, point["y"] + point["height"] / 2)
-        expect(alpha.get_by_role("combobox", name="county")).to_have_value("0")
+        expect(alpha.get_by_role("combobox", name="county").locator("option:checked")).to_have_text(
+            "County 84"
+        )
         page.keyboard.press("Escape")
 
         scale = open_variable(page, "scale")
         expect(scale.locator(".forest-plot")).to_be_visible()
-        expect(scale.get_by_role("combobox", name="county")).to_have_value("0")
+        expect(scale.get_by_role("combobox", name="county").locator("option:checked")).to_have_text(
+            "County 84"
+        )
         page.keyboard.press("Escape")
         groups = open_variable(page, "county_idx")
         expect(groups.get_by_role("button", name="County 84")).to_have_attribute(
@@ -1506,9 +2209,8 @@ def test_offline_wheel_report(tmp_path, hierarchical_model, probability_name):
         search.fill("offset")
         results.get_by_text("offset", exact=True).click()
         inspector = page.get_by_role("dialog", name="offset")
-        groups = inspector.get_by_role("combobox", name="group")
-        expect(groups.locator("option")).to_have_text(["north", "<south>"])
-        groups.select_option(label="<south>")
+        expect(coordinate_radios(inspector, "group")).to_have_count(2)
+        coordinate_radios(inspector, "group", "<south>").check()
         expect(inspector.get_by_role("status")).to_have_text("2 of 2 draws shown")
         histogram = inspector.locator("section").filter(
             has=page.get_by_role("heading", name="Posterior draws", exact=True)
@@ -1739,7 +2441,6 @@ def test_offline_relationship_plots(tmp_path):
             duration = page.evaluate("performance.getEntriesByType('navigation')[0].loadEventEnd")
             print(f"{report.name}: {report.stat().st_size:,} bytes, {duration:.0f} ms to load")
             inspector = open_variable(page, target)
-            inspector.get_by_text("Open relationship plot", exact=True).click()
             plot = inspector.locator(".relationship-plot")
             expect(plot).to_have_class(re.compile("js-plotly-plot"))
             if report == lines:
@@ -1801,7 +2502,6 @@ def test_offline_relationship_plots(tmp_path):
         """)
         fallback.goto(surface.as_uri())
         inspector = open_variable(fallback, "mu")
-        inspector.get_by_text("Open relationship plot", exact=True).click()
         expect(inspector.get_by_text("Surface unavailable. Showing a 2D slice.")).to_be_visible()
         inspector.get_by_role("combobox", name="width").select_option(label="2")
         assert inspector.locator(".relationship-plot").evaluate(
@@ -1907,7 +2607,6 @@ def test_expand_relationship_preserves_wide_equation(tmp_path):
         page = browser.new_page(offline=True, viewport={"width": 1920, "height": 1080})
         page.goto(report.as_uri())
         inspector = open_variable(page, "trend")
-        inspector.get_by_text("Open relationship plot", exact=True).click()
         plot = inspector.locator(".relationship-plot")
         before = plot.bounding_box()
         inspector.get_by_role("button", name="Expand plot").click()
@@ -2253,8 +2952,7 @@ def test_offline_radon_selective_publication(tmp_path):
             )
             intervals = forest.evaluate("el => el.data[0].x.filter(x => x != null)")
             np.testing.assert_allclose(np.reshape(intervals, (4, 2)), bounds)
-            county = alpha.get_by_role("combobox", name="county")
-            county.select_option(label=labels[2])
+            coordinate_radios(alpha, "county", labels[2]).check()
             np.testing.assert_array_equal(
                 alpha.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x"), samples[:, 2]
             )
@@ -2318,9 +3016,8 @@ def test_offline_publication_positional_time_and_withheld_relationship(tmp_path)
         assert time.evaluate("el => el.data[0].x") == [0, 1, 2]
         assert time.evaluate("el => el.data[0].y") == [1, 2, 3]
         mu.get_by_text("At one coordinate", exact=True).click()
-        selector = mu.get_by_role("combobox", name="time")
-        assert set(selector.locator("option").all_text_contents()) == {"0", "1", "2"}
-        selector.select_option(label="2")
+        expect(coordinate_radios(mu, "time")).to_have_count(3)
+        coordinate_radios(mu, "time", "2").check()
         assert mu.locator(".js-plotly-plot").last.evaluate("el => el.data[0].x") == [3]
         mu.get_by_text("Plain text", exact=True).click()
         expect(mu.get_by_text("mu = coefficient * x", exact=True)).to_be_visible()

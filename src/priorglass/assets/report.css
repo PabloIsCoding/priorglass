@@ -178,7 +178,7 @@ dd { margin: 0; }
 dd, code { overflow-wrap: anywhere; }
 code { display: block; padding: .55rem .7rem; border-radius: .45rem; background: #eef4f1; }
 .draw-coordinates { display: grid; gap: .35rem; }
-.draw-coordinates:empty { display: none; }
+.draw-coordinates:empty, .draw-coordinates[hidden] { display: none; }
 .plot-disclosure > section { margin-top: .75rem; }
 .time-series:empty { display: none; }
 .time-series input[type="search"] { width: 100%; font: inherit; margin-bottom: .35rem; }
@@ -203,6 +203,62 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
   border: 1px solid var(--border);
   border-radius: .45rem;
 }
+.coordinate-choices {
+  min-width: 0;
+  margin: 0;
+  padding: .3rem .55rem .5rem;
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+  font-size: .875rem;
+}
+.coordinate-choices > div { display: flex; flex-wrap: wrap; gap: .3rem .7rem; }
+.coordinate-choices legend { padding: 0 .2rem; overflow-wrap: anywhere; }
+.coordinate-choices label { display: inline-flex; gap: .3rem; align-items: baseline; overflow-wrap: anywhere; }
+.coordinate-choices input { margin: 0; accent-color: var(--accent); }
+.draw-overview-status { font-weight: 600; }
+.probability-warning { color: #854217; font-size: .875rem; }
+.comparison-legend {
+  flex-wrap: wrap;
+  gap: .3rem .9rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: .875rem;
+}
+.comparison-legend:not([hidden]) { display: flex; }
+.comparison-legend li { display: flex; align-items: baseline; gap: .35rem; min-width: 0; }
+.comparison-legend li > span:last-child { overflow-wrap: anywhere; }
+.comparison-legend .swatch { flex: 0 0 auto; align-self: center; }
+.coefficient-panel h4 { margin: .55rem 0 0; overflow-wrap: anywhere; }
+.draw-overview-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+  font-size: .875rem;
+}
+.draw-overview-table th, .draw-overview-table td {
+  padding: .35rem .2rem;
+  border-bottom: 1px solid var(--border);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.draw-overview-table th:first-child { text-align: left; }
+.draw-overview-table tbody th { font-weight: 500; }
+.draw-overview-table button {
+  width: 100%;
+  padding: .28rem .3rem;
+  text-align: inherit;
+  background: #f4f8f6;
+  overflow-wrap: anywhere;
+}
+.draw-overview-table button:hover,
+.draw-overview-table button[aria-current="true"] { background: #e0f2ec; border-color: var(--accent); }
+.draw-overview-heading { display: none; }
+.draw-detail-link { justify-self: start; font-size: .875rem; }
+.coordinate-detail { display: grid; gap: .75rem; min-width: 0; }
+.coordinate-detail > button { justify-self: start; }
+.draw-details > h3, .draw-overview-table button { scroll-margin-block: 7rem 1rem; }
 .category-table {
   width: 100%;
   border-collapse: collapse;
@@ -217,6 +273,7 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
 .category-table th:first-child { text-align: left; }
 .category-table tbody th { font-weight: normal; }
 .plot { width: 100%; height: 215px; }
+.probability-plot, .measurement-plot { height: 250px; }
 .forest-viewport { overflow: auto; }
 .forest-plot { position: sticky; top: 0; min-height: 220px; }
 .group-counts { max-height: 22rem; overflow: auto; }
@@ -235,6 +292,29 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
     --inspector-width: calc(100vw - var(--inset) * 2);
     max-height: min(47dvh, calc(100dvh - var(--control-height) - var(--inset) * 3));
   }
+  .draw-overview-table:has(.draw-overview-heading) tbody,
+  .draw-overview-table:has(.draw-overview-heading) tr {
+    display: block;
+  }
+  .draw-overview-table:has(.draw-overview-heading) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .draw-overview-table:has(.draw-overview-heading) tbody th {
+    display: block;
+    margin-top: .5rem;
+    font-weight: 650;
+  }
+  .draw-overview-table td:has(.draw-overview-heading) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: .4rem;
+  }
+  .draw-overview-heading { display: block; text-align: left; }
 }
 
 .equation {

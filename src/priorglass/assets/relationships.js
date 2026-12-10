@@ -70,7 +70,13 @@ function predictiveTrace(layer, group, surface, slice) {
   };
 }
 
-function showRelationship(node, entry, relationships, before, state) {
+function relationshipSources(relationship, before) {
+  return before
+    ? Object.fromEntries(Object.entries(relationship.sources).filter(([key]) => key !== "posterior"))
+    : relationship.sources;
+}
+
+function showRelationship(node, entry, relationships, before, state, initiallyOpen = false) {
   const panel = section(entry.parameter ? "Relationship · " + (
     greekNames.get(entry.parameter) ?? entry.parameter
   ) : "Relationship");
@@ -88,9 +94,7 @@ function showRelationship(node, entry, relationships, before, state) {
       name, Array.isArray(value) ? JSON.stringify(value) : String(value),
     ]), "relationship-fixed");
   }
-  const sources = before
-    ? Object.fromEntries(Object.entries(relationship.sources).filter(([key]) => key !== "posterior"))
-    : relationship.sources;
+  const sources = relationshipSources(relationship, before);
   const predictions = before
     ? (entry.predictive?.prior ? { prior: entry.predictive.prior } : {})
     : entry.predictive ?? {};
@@ -112,21 +116,21 @@ function showRelationship(node, entry, relationships, before, state) {
   }
 
   const fold = append(panel, "details", undefined, "relationship");
-  append(fold, "summary", "Open relationship plot");
+  const summary = append(fold, "summary");
   function mount() {
     if (!fold.querySelector(".relationship-controls")) {
       mountRelationship(fold, target, entry, relationship, sources, predictions, before, state);
     }
   }
-  fold.addEventListener("toggle", () => {
+  function update() {
     if (!fold.isConnected) return;
-    state.open = fold.open;
+    summary.textContent = fold.open ? "Close relationship plot" : "Open relationship plot";
     if (fold.open) mount();
-  });
-  if (state.open) {
-    fold.open = true;
-    mount();
   }
+  summary.addEventListener("click", () => { state.open = !fold.open; });
+  fold.addEventListener("toggle", update);
+  fold.open = state.open ?? initiallyOpen;
+  update();
 }
 
 function mountRelationship(panel, target, entry, relationship, sources, predictions, before, state) {
@@ -139,6 +143,11 @@ function mountRelationship(panel, target, entry, relationship, sources, predicti
   const source = sourceKeys.length > 1
     ? drawSelector(controls, "Function source", sourceKeys.map(key => functionLabels[key]))
     : null;
+  if (source) {
+    const previous = sourceKeys.indexOf(state.source);
+    if (previous >= 0) source.selectedIndex = previous;
+    source.addEventListener("change", () => { state.source = sourceKeys[source.selectedIndex]; });
+  }
   const group = groups ? drawSelector(controls, groups.label, groups.values) : null;
   if (group) {
     const positions = relationship.group_positions;

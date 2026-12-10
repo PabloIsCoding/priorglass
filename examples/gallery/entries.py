@@ -144,8 +144,8 @@ ENTRIES = {
         FOREST_DATA,
         models.forest_draws,
         walkthrough=(
-            "Open counts for observed species totals. Follow frac and conc into p, then select "
-            "South and oak to see its supplied probabilities."
+            "Open counts for observed species totals. Open p for side-by-side probability bars. "
+            "Try Draw 2, select the South / oak bar for its histogram, or open Exact values."
         ),
     ),
     "forest-counts-marginalized": Entry(
@@ -171,9 +171,9 @@ ENTRIES = {
         models.trolley_draws,
         walkthrough=(
             "In After fitting, open phi and change intention to see how action affects the "
-            "predictor at contact = 0. Open resp_obs and choose Action and intention for a "
-            "retained draw’s seven probabilities. In Before fitting, open a to see how the "
-            "ordered cutpoints constrain the prior."
+            "predictor at contact = 0. Open p to compare all three scenarios across seven "
+            "responses for one draw. Open resp_obs to see the likelihood indices. "
+            "In Before fitting, open a to see how the ordered cutpoints constrain the prior."
         ),
     ),
     "measurement-error": Entry(
@@ -188,9 +188,9 @@ ENTRIES = {
         "recorded values for fitting.",
         models.measurement_draws,
         walkthrough=(
-            "Open mar_obs and div_obs and choose Central to compare the recorded values, standard "
-            "errors, and latent estimates. Open mar_est for the explanation of its improper Flat "
-            "prior."
+            "Open mar_est to compare the three latent values from one draw and see its Flat "
+            "prior. Open mar_obs or div_obs for measurements with standard-error bars and latent "
+            "estimates across regions. Choose Central for exact values."
         ),
     ),
     "cafe-waiting-times": Entry(
@@ -206,7 +206,7 @@ ENTRIES = {
         walkthrough=(
             "Open cafe_idx and select Market in Observations by group. Open the mean "
             "relationship on wait to compare Market’s morning and afternoon waiting times. "
-            "Follow chol_cov through chol to ab_cafe to inspect individual coefficients."
+            "Open ab_cafe for separate intercept and afternoon slope panels."
         ),
     ),
     "spatial-tool-counts": Entry(
@@ -221,8 +221,8 @@ ENTRIES = {
         "serve as separate numerical fixtures.",
         models.spatial_draws,
         walkthrough=(
-            "Open g to see the distance-based covariance. Choose Reef on the log_rate "
-            "relationship, then open total_tools to see how the log rate becomes the Poisson mean."
+            "Open g to see the distance-based covariance. Open log_rate and choose Reef, then open "
+            "total_tools to see how the log rate becomes the Poisson mean."
         ),
     ),
     "marginal-gp-regression": Entry(
@@ -305,7 +305,8 @@ FEATURES = {
         fitted_regression.write_report,
         "Thirty synthetic responses with length and width predictors.",
         "Short seeded prior and posterior runs.",
-        "Select width on beta and switch fitting views. Open mu to switch between a surface "
+        "Open beta to compare the length and width intervals. Select width to see its draws, "
+        "then switch to Before fitting for the shared prior. Open mu to switch between a surface "
         "and a two-dimensional slice.",
     ),
     "linear_relationships": Feature(
@@ -315,8 +316,8 @@ FEATURES = {
         ),
         "Thirty synthetic responses over a single numeric predictor.",
         "Short seeded prior, posterior, and posterior predictive runs.",
-        "Open mu and the inline mean on y to compare their lines. Open x_squared to see a curve "
-        "computed from the predictor alone.",
+        "Open mu for its relationship lines, then expand the inline mean on y to compare them. "
+        "Open x_squared for a curve computed from the predictor alone.",
     ),
     "grouped_relationships": Feature(
         "Grouped logistic relationships",

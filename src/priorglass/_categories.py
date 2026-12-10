@@ -1,4 +1,26 @@
-"""Identify saved probabilities that can be read in Categorical likelihood order."""
+"""Identify probability axes and probabilities in Categorical likelihood order."""
+
+from pytensor.tensor.random.basic import CategoricalRV, DirichletRV, MultinomialRV
+
+
+def probability_events(model, nodes):
+    """Find Dirichlet variables and named category probability parameters."""
+    events = set()
+    for node in nodes:
+        owner = model.named_vars[node["name"]].owner
+        if owner is None:
+            continue
+        op = owner.op
+        if isinstance(op, DirichletRV):
+            events.add(node["id"])
+        if not isinstance(op, CategoricalRV | MultinomialRV) or not node["distribution"]:
+            continue
+        for parameter in node["distribution"]["parameters"] or ():
+            tree = parameter.get("tree", {})
+            if parameter["name"] == "p" and tree.get("op") == "ref":
+                events.add(tree["id"])
+
+    return events
 
 
 def _has_probability_vector(values, category_count):
@@ -22,7 +44,7 @@ def describe_categories(
         if (
             node["role"] != "Observed"
             or not distribution
-            or distribution["family"] != "Categorical"
+            or not isinstance(model[node["name"]].owner.op, CategoricalRV)
         ):
             continue
         parameter = (distribution["parameters"] or [{}])[0].get("tree", {})

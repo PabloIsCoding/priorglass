@@ -1,5 +1,7 @@
 """Pair a recorded Normal measurement with its modeled value and fixed error scale."""
 
+from pytensor.tensor.random.basic import NormalRV
+
 from ._expressions import array_constant
 from ._model import data_array
 from ._time import numeric_values
@@ -14,7 +16,7 @@ def describe_measurements(
         if (
             node["role"] != "Observed"
             or not distribution
-            or distribution["family"] != "Normal"
+            or not isinstance(model[node["name"]].owner.op, NormalRV)
             or len(node["dims"]) != 1
             or (publication.selective and not publication.full_rows(node))
         ):

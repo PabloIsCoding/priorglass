@@ -222,6 +222,8 @@ def export_inventory(description, size, publication, model_coords):
             }
             if forest := draw.get("forest"):
                 by_source[source]["forest_intervals"] = len(forest["rows"])
+            if grouped := draw.get("group_comparison", {}).get("rows"):
+                by_source[source]["forest_intervals"] = sum(row is not None for row in grouped)
             if time := draw.get("time"):
                 by_source[source]["time_axes"] = [axis["axis"] for axis in time["choices"]]
         if by_source:
