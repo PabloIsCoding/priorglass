@@ -869,6 +869,8 @@ def test_moved_gallery_offline(tmp_path):
         index = (gallery / "index.html").as_uri()
         page.goto(index)
         assert not page.evaluate("navigator.onLine")
+        assert "Prior Glass" in page.title()
+        expect(page.get_by_role("heading", level=1)).to_contain_text("Prior Glass")
         expect(page.locator("main > section > h2")).to_have_text(
             ["Tutorial models", "Feature examples"]
         )
@@ -878,6 +880,7 @@ def test_moved_gallery_offline(tmp_path):
             page.get_by_role("link", name=title, exact=True).click()
             reports.add(page.url)
             expect(page.locator("#graph canvas").first).to_be_visible()
+            assert "Prior Glass" in page.title()
             group = "tutorials" if title in checks else "features"
             assert page.url.startswith((gallery / group).as_uri() + "/")
             if title in checks:

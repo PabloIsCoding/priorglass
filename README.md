@@ -1,23 +1,24 @@
-# PyMC Visualizer
+# Prior Glass
 
-Export a PyMC model to one HTML file you can open offline and share. The dependency graph fills the window. Click a node or use the searchable **Variables** menu to open its inspector. Data and observed variables show a histogram and summary statistics. Observed variables also show the likelihood details.
+Prior Glass began as a way to check whether an AI had built the model you asked for. You can follow the graph from inputs to outcomes and inspect the priors and likelihood before sampling.
+
+The same report helps anyone inspect a PyMC model or explain it to a colleague. Export it to a single HTML file that a colleague can open offline, without Python. Click a node or use the searchable **Variables** menu to open its inspector. Data and observed variables show a histogram and summary statistics. Observed variables also show the likelihood details.
 
 The graph previews model priors, observed values, and small group comparisons directly on the nodes. Named dimensions and short formulas help explain the variables before fitting. Zoom in on a dense graph to reveal previews. Every node opens its inspector for exact values, coordinate selection, and full plots.
 
 ## Usage
 
-The exporter requires Python 3.12 or later and supports PyMC 6 starting at 6.4. Install it from this checkout with `pip install .`. The package brings in PyTensor 3 (3.3.8 or later) and ArviZ 1 (1.3 or later).
+The exporter requires Python 3.12 or later and supports PyMC 6 starting at 6.4. Install the `priorglass` distribution from this checkout with `pip install .`. The package brings in PyTensor 3 (3.3.8 or later) and ArviZ 1 (1.3 or later).
 
 ```python
+import priorglass as pg
 import pymc as pm
-
-from pymc_visualizer import export_html
 
 with pm.Model() as model:
     rate = pm.Beta("rate", alpha=2, beta=2)
     pm.Bernoulli("outcome", p=rate, observed=[1, 0, 1, 1])
 
-path = export_html(model, "model.html")
+path = pg.export_html(model, "model.html")
 ```
 
 Open `model.html` in a browser. Before sampling, click a root random variable to see the density or discrete probability mass specified by the model. For example, both coefficients of `pm.Normal("beta", 0, 1, dims="feature")` share one standard Normal prior curve. When the marginals differ, the inspector offers coordinate selectors. The fitted report keeps these model probabilities alongside the draw histograms.
@@ -46,7 +47,7 @@ Pass the `xarray.DataTree` returned by PyMC 6 as `idata`.
 
 ```python
 idata = pm.sample(model=model)
-export_html(model, "fitted_model.html", idata=idata, max_draws=200)
+pg.export_html(model, "fitted_model.html", idata=idata, max_draws=200)
 ```
 
 Add the `prior` and `prior_predictive` groups from `pm.sample_prior_predictive()` if you want to compare prior and fitted draws. Use `pm.sample_posterior_predictive(idata, model=model, extend_inferencedata=True)` to add posterior predictive outcomes.
@@ -74,22 +75,22 @@ For the gallery's fitted radon model, publish the county intercepts and the
 histogram of observed log-radon.
 
 ```python
-from pymc_visualizer import export_html, preview_export
+import priorglass as pg
 
 publish = {
     "posterior": ["alpha"],
     "summaries": ["y_like"],
     "coordinate_labels": ["county"],
 }
-contents = preview_export(model, idata=idata, publish=publish)
+contents = pg.preview_export(model, idata=idata, publish=publish)
 print(contents["html_bytes"], contents["variables"]["alpha"])
-export_html(model, "radon-review.html", idata=idata, publish=publish)
+pg.export_html(model, "radon-review.html", idata=idata, publish=publish)
 ```
 
 Open `alpha` for the county forest and posterior histograms. Open `y_like` for
 the observed histogram and statistics. The report still includes the whole
-dependency graph. `preview_export` accepts the same content options as
-`export_html`. It returns an inventory of what was embedded, requested layers
+dependency graph. `pg.preview_export` accepts the same content options as
+`pg.export_html`. It returns an inventory of what was embedded, requested layers
 that were unavailable, and the total size in bytes including browser assets.
 
 Use exact PyMC names, including model prefixes, for the `prior` and `posterior`
@@ -121,7 +122,7 @@ Up to six series open together. Each checkbox controls all lines for its series,
 To mark a model dimension containing fractional years, pass `time_axes` when you export. The plot uses the actual numeric spacing.
 
 ```python
-export_html(
+pg.export_html(
     model,
     "model.html",
     idata=idata,
@@ -155,7 +156,7 @@ The same option adds a measurement comparison to a one-dimensional Normal likeli
 You can select a slice with the `relationships` export option. Map a deterministic name or a `(variable, parameter)` pair to settings with `axes` and `fixed`. Each axis names a PyMC variable and can specify a feature coordinate and range. Fixed inputs use variable names or `(variable, feature)` pairs. The plot uses column numbers for repeated labels within a design matrix and variable names when two inputs share an axis label. An override that selects or fixes a column by label requires that typed coordinate to identify a single column. This example varies the `length` column of the two-feature regression and fixes the `width` column.
 
 ```python
-export_html(
+pg.export_html(
     model,
     "length_slice.html",
     idata=idata,
@@ -223,7 +224,7 @@ The build produces a wheel and source archive in `dist/`. Install the freshly bu
 
 ```bash
 wheel_python=.cache/wheel-venv/bin/python
-uv pip install --offline --python "$wheel_python" --reinstall-package pymc-visualizer dist/*.whl
+uv pip install --offline --python "$wheel_python" --reinstall-package priorglass dist/priorglass-*.whl
 "$wheel_python" -I -m pytest -s tests/offline_report.py tests/gallery_report.py tests/offline_gallery.py
 ```
 
@@ -243,4 +244,8 @@ On systems without Python C headers, you can select the Numba backend by prefixi
 - **Chromium launch.** Some Linux sandboxes block the local socket operations Chromium needs at startup. If Chromium exits with `Operation not permitted`, run just the browser test command on an approved runner that permits Chromium. The reports still open offline.
 - **System packages.** For native PyTensor compilation, provide a C++ toolchain and headers matching the selected Python. On Debian/Ubuntu with system Python 3.12, install `build-essential` and `python3.12-dev` manually if missing. For missing Chromium libraries or fonts on a supported Linux host, run `uv run --locked playwright install-deps --dry-run chromium-headless-shell` to list the distribution packages for your administrator to install. Bootstrap only installs workspace dependencies.
 
-Package sources live in `src/pymc_visualizer/` and tests in `tests/`. See the [contributor guidance](AGENTS.md) for conventions.
+Package sources live in `src/priorglass/` and tests in `tests/`. See the [contributor guidance](AGENTS.md) for conventions.
+
+## License
+
+Prior Glass uses the [MIT License](LICENSE). The [browser bundles](src/priorglass/assets/vendor/README.md) and [adapted PyMC examples](examples/gallery/LICENSE.pymc-examples) carry their own notices.

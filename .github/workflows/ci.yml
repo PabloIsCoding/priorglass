@@ -27,5 +27,5 @@ jobs:
         run: |
           source ./env.sh
           wheel_python=.cache/wheel-venv/bin/python
-          uv pip install --offline --python "$wheel_python" --reinstall-package pymc-visualizer dist/*.whl
+          uv pip install --offline --python "$wheel_python" --reinstall-package priorglass dist/priorglass-*.whl
           "$wheel_python" -I -m pytest -s tests/offline_report.py tests/gallery_report.py tests/offline_gallery.py

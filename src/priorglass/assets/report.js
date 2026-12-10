@@ -771,7 +771,7 @@ document.addEventListener("keydown", event => {
   }
 });
 
-document.title = model.title + " · PyMC Visualizer";
+document.title = model.title + " · Prior Glass";
 const count = model.nodes.length;
 document.getElementById("model-count").textContent =
   count + (count === 1 ? " variable" : " variables") + " · " +

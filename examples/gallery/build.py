@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 
 import pymc as pm
 
-from pymc_visualizer import export_html
+import priorglass as pg
 
 # Keep the documented script entry point alongside python -m examples.gallery.build.
 if not __package__:
@@ -96,7 +96,7 @@ def draw_description(key):
 
 
 def write_tutorial(key, model, path, idata):
-    return export_html(
+    return pg.export_html(
         model,
         path,
         idata=idata,
@@ -153,14 +153,15 @@ def gallery_links(index, template):
     if index.is_file() and not index.is_symlink():
         document = index.read_text(encoding="utf-8", errors="replace")
         start, end = template.split("<!-- entries -->")
-        current = document.startswith(start) and document.endswith(end)
+        pre_rename_start = start.replace(">Prior Glass Model Gallery<", ">PyMC Model Gallery<")
+        known_template = document.startswith((start, pre_rename_start)) and document.endswith(end)
         legacy = (
             document.startswith("<!doctype html>\n")
             and document.endswith(end)
             and "<title>PyMC Model Gallery</title>" in document
             and LEGACY_INDEX_INTRO in document
         )
-        if current or legacy:
+        if known_template or legacy:
             return set(re.findall(r'<a href="([^"]+)">', document))
     raise FileExistsError(f"Cannot replace an unrecognized gallery index at {index}. Use --output.")
 
@@ -169,9 +170,10 @@ def is_model_report(path):
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
         return False
     document = path.read_bytes()
+    report_titles = (b"<title>Prior Glass</title>", b"<title>PyMC model</title>")
     return (
         document.startswith(b"<!doctype html>")
-        and b"<title>PyMC model</title>" in document
+        and any(title in document for title in report_titles)
         and b'<script id="model-data" type="application/json">' in document
     )
 

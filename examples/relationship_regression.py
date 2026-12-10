@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pymc as pm
 
-from pymc_visualizer import export_html
+import priorglass as pg
 
 
 def linear_model():
@@ -63,7 +63,7 @@ def write_report(model, path):
             idata, extend_inferencedata=True, random_seed=42, progressbar=False
         )
     idata.update({name: prior[name] for name in ("prior", "prior_predictive")})
-    return export_html(model, path, idata=idata, include_predictive=True, max_draws=200)
+    return pg.export_html(model, path, idata=idata, include_predictive=True, max_draws=200)
 
 
 if __name__ == "__main__":

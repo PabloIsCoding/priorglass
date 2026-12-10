@@ -7,7 +7,7 @@ import numpy as np
 import pymc as pm
 import pytest
 
-import pymc_visualizer
+import priorglass
 from tests.test_export import payload
 
 
@@ -18,7 +18,7 @@ def test_structure_only_keeps_graph_without_literal_inputs(tmp_path):
         pm.Normal("root", 0, 1)
         level = pm.Normal("level", locations, 1, dims="row")
         pm.Deterministic("adjusted", baseline + level, dims="row")
-    path = pymc_visualizer.export_html(model, tmp_path / "structure.html", publish={})
+    path = priorglass.export_html(model, tmp_path / "structure.html", publish={})
     report = payload(path.read_text())
     nodes = {node["name"]: node for node in report["nodes"]}
     assert set(nodes) == {"baseline", "root", "level", "adjusted"}
@@ -43,7 +43,7 @@ def test_selected_saved_deterministic_needs_no_coefficient_draws(tmp_path):
         coords={"time": dates[::-1]},
         dims={"mu": ["time"]},
     )
-    path = pymc_visualizer.export_html(
+    path = priorglass.export_html(
         model, tmp_path / "selected.html", idata=idata, publish={"rows": ["x"], "posterior": ["mu"]}
     )
     report = payload(path.read_text())
@@ -73,9 +73,7 @@ def test_predictive_overlay_requires_the_recorded_predictor_locations(tmp_path, 
         dims={"x": ["row"], "y": ["row"]},
     )
     selection = {"prior_predictive": ["y"], "rows": ["x"] if with_locations else []}
-    path = pymc_visualizer.export_html(
-        model, tmp_path / "overlay.html", idata=idata, publish=selection
-    )
+    path = priorglass.export_html(model, tmp_path / "overlay.html", idata=idata, publish=selection)
     report = payload(path.read_text())
     serialized = json.dumps(report)
     for private in ["private-west", "private-east", "789123.25", "678912.75"]:
@@ -112,7 +110,7 @@ def test_invalid_publication_keeps_existing_destination(tmp_path, options):
     path = tmp_path / "existing.html"
     path.write_bytes(b"previous contents")
     with pytest.raises(ValueError) as error:
-        pymc_visualizer.export_html(model, path, **options)
+        priorglass.export_html(model, path, **options)
     if "include_observed_points" in options:
         assert "rows" in str(error.value)
     if "include_predictive" in options:
@@ -124,7 +122,7 @@ def test_preview_is_available_without_a_destination(tmp_path, monkeypatch):
     with pm.Model() as model:
         pm.Normal("alpha")
     monkeypatch.chdir(tmp_path)
-    assert pymc_visualizer.preview_export(model, publish={})
+    assert priorglass.preview_export(model, publish={})
     assert not list(tmp_path.iterdir())
 
 
@@ -146,10 +144,8 @@ def test_publication_preview_matches_large_draw_payload_and_exact_bytes(tmp_path
     outcomes = []
     for names in (["wide", "scalar"], ["scalar"]):
         selection = {"posterior": names}
-        inventory = pymc_visualizer.preview_export(
-            model, idata=idata, publish=selection, max_draws=3
-        )
-        path = pymc_visualizer.export_html(
+        inventory = priorglass.preview_export(model, idata=idata, publish=selection, max_draws=3)
+        path = priorglass.export_html(
             model, tmp_path / f"{len(names)}.html", idata=idata, publish=selection, max_draws=3
         )
         assert inventory["html_bytes"] == path.stat().st_size
@@ -183,7 +179,7 @@ def test_selective_recorded_values_and_global_zero_limits(tmp_path):
         pm.Normal("y", level + x, observed=[765.125, 15.0, 10.0], dims="time")
     idata = az.from_dict({"posterior": {"level": np.array([[123.75, 567.25]])}})
     selection = {"rows": ["x"], "summaries": ["y"], "posterior": ["level"]}
-    path = pymc_visualizer.export_html(
+    path = priorglass.export_html(
         model, tmp_path / "short.html", idata=idata, publish=selection, max_values=2, max_draws=1
     )
     report = payload(path.read_text())
@@ -196,12 +192,12 @@ def test_selective_recorded_values_and_global_zero_limits(tmp_path):
     assert "1234.125" not in json.dumps(report)
 
     options = dict(idata=idata, publish=selection, max_values=0, max_draws=0)
-    path = pymc_visualizer.export_html(model, tmp_path / "zero.html", **options)
+    path = priorglass.export_html(model, tmp_path / "zero.html", **options)
     report = payload(path.read_text())
     assert not report.get("draws")
     assert not report.get("relationships")
     assert all(not node["summary"] and "recorded_values" not in node for node in report["nodes"])
-    preview = pymc_visualizer.preview_export(model, **options)
+    preview = priorglass.preview_export(model, **options)
     for name, layer in (("x", "rows"), ("y", "summaries"), ("level", "posterior")):
         assert preview["variables"][name]["unavailable"] == [layer]
 
@@ -217,9 +213,7 @@ def test_custom_prior_cannot_embed_a_withheld_input_captured_by_its_callbacks(tm
         )
     for selection in ({}, {"summaries": ["private"]}):
         report = payload(
-            pymc_visualizer.export_html(
-                model, tmp_path / "custom.html", publish=selection
-            ).read_text()
+            priorglass.export_html(model, tmp_path / "custom.html", publish=selection).read_text()
         )
         custom = next(node for node in report["nodes"] if node["name"] == "custom")
         assert custom["distribution"]
@@ -253,7 +247,7 @@ def test_group_links_use_the_original_coordinates_before_concealing_labels(tmp_p
         "posterior": ["baseline", "adjustments"],
     }
     report = payload(
-        pymc_visualizer.export_html(
+        priorglass.export_html(
             model, tmp_path / "groups.html", idata=idata, publish=selection
         ).read_text()
     )
@@ -273,9 +267,9 @@ def test_default_preview_inventories_model_only_category_labels(tmp_path):
     labels = ["private-oak", "private-ash"]
     with pm.Model(coords={"species": labels}) as model:
         pm.Multinomial("counts", n=5, p=[0.6, 0.4], observed=[3, 2], dims="species")
-    report = payload(pymc_visualizer.export_html(model, tmp_path / "counts.html").read_text())
+    report = payload(priorglass.export_html(model, tmp_path / "counts.html").read_text())
     assert report["nodes"][0]["summary"]["category_totals"]["labels"] == labels
-    inventory = pymc_visualizer.preview_export(model)
+    inventory = priorglass.preview_export(model)
     assert inventory["coordinate_labels"] == {"species": 2}
     assert inventory["variables"]["counts"]["coordinate_labels"] == {"species": 2}
 
@@ -283,9 +277,9 @@ def test_default_preview_inventories_model_only_category_labels(tmp_path):
 def test_default_preview_inventories_model_probability_axes_without_draws(tmp_path):
     with pm.Model(coords={"group": ["Aster", "Birch"]}) as model:
         pm.Normal("location", mu=[0.0, 5.0], dims="group")
-    report = payload(pymc_visualizer.export_html(model, tmp_path / "model.html").read_text())
+    report = payload(priorglass.export_html(model, tmp_path / "model.html").read_text())
     assert report["nodes"][0]["chart"]["axes"][0]["labels"] == ["Aster", "Birch"]
-    inventory = pymc_visualizer.preview_export(model)
+    inventory = priorglass.preview_export(model)
     assert inventory["variables"]["location"]["model_prior"] == {"curves": 2}
     assert inventory["variables"]["location"]["coordinate_labels"] == {"group": 2}
     assert inventory["coordinate_labels"] == {"group": 2}

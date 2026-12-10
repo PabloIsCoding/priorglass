@@ -9,7 +9,7 @@ import pymc as pm
 import pytest
 import xarray as xr
 
-from pymc_visualizer import export_html
+from priorglass import export_html
 
 
 def report_payload(report):

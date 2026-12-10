@@ -23,7 +23,7 @@ from ._relationships import describe_relationships
 from ._time import TimeAxes
 from ._views import describe_switch_views
 
-_ASSETS = files("pymc_visualizer").joinpath("assets")
+_ASSETS = files("priorglass").joinpath("assets")
 
 
 def _mark_fitted_nodes(nodes, draws, relationships):

@@ -12,8 +12,8 @@ import xarray as xr
 from pymc.ode import DifferentialEquation
 from scipy.stats import truncnorm
 
-from pymc_visualizer import export_html
-from pymc_visualizer._expressions import array_constant, inspect_expression
+from priorglass import export_html
+from priorglass._expressions import array_constant, inspect_expression
 
 
 def payload(report):

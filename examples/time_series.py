@@ -7,7 +7,7 @@ import numpy as np
 import pymc as pm
 from arviz import from_dict
 
-from pymc_visualizer import export_html
+import priorglass as pg
 
 
 def write_report(path):
@@ -23,7 +23,7 @@ def write_report(path):
         coords={name: list(labels) for name, labels in model.coords.items() if labels is not None},
         dims={"level": list(dims)},
     )
-    return export_html(
+    return pg.export_html(
         model,
         path,
         idata=draws,

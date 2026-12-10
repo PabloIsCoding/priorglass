@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pymc as pm
 
-from pymc_visualizer import export_html
+import priorglass as pg
 
 
 def build_model():
@@ -20,7 +20,7 @@ def build_model():
 
 
 def write_report(path):
-    return export_html(build_model(), path)
+    return pg.export_html(build_model(), path)
 
 
 if __name__ == "__main__":

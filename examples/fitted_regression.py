@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 import pymc as pm
 
-from pymc_visualizer import export_html
+import priorglass as pg
 
 
 def write_report(path):
@@ -34,7 +34,7 @@ def write_report(path):
         )
 
     idata.update({name: prior[name] for name in ("prior", "prior_predictive")})
-    return export_html(model, path, idata=idata, max_draws=200)
+    return pg.export_html(model, path, idata=idata, max_draws=200)
 
 
 if __name__ == "__main__":

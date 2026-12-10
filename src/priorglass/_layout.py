@@ -6,7 +6,7 @@ from importlib.resources import files
 
 from quickjs import Context
 
-_ASSETS = files("pymc_visualizer").joinpath("assets")
+_ASSETS = files("priorglass").joinpath("assets")
 
 
 @cache

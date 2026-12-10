@@ -18,16 +18,16 @@ from arviz import hdi
 from playwright.sync_api import expect, sync_playwright
 from quickjs import Context
 
-import pymc_visualizer
+import priorglass
 from examples.gallery.build import sample
 from examples.gallery.models import radon
-from pymc_visualizer import export_html, preview_export
-from pymc_visualizer._layout import _layout_script
+from priorglass import export_html, preview_export
+from priorglass._layout import _layout_script
 
 
 def test_exporter_loaded_from_installed_wheel():
-    installed = distribution("pymc-visualizer").locate_file("pymc_visualizer/__init__.py")
-    assert Path(pymc_visualizer.__file__).resolve() == installed.resolve()
+    installed = distribution("priorglass").locate_file("priorglass/__init__.py")
+    assert Path(priorglass.__file__).resolve() == installed.resolve()
 
 
 def open_variable(page, name):
@@ -1446,6 +1446,7 @@ def test_offline_wheel_report(tmp_path, hierarchical_model, probability_name):
         )
         page.goto(report.as_uri())
         assert not page.evaluate("navigator.onLine")
+        expect(page).to_have_title(f"{model.name or 'PyMC model'} · Prior Glass")
         graph = page.locator("#graph")
         expect(graph.locator("canvas").first).to_be_visible()
         duration = page.evaluate("performance.getEntriesByType('navigation')[0].loadEventEnd")

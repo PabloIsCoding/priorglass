@@ -199,6 +199,27 @@ def test_build_preserves_an_unrelated_index_in_the_output_directory(tmp_path):
     assert list(tmp_path.iterdir()) == [index]
 
 
+def test_rebuild_keeps_link_to_pre_rename_report_after_moving_gallery(tmp_path):
+    # A recipient moved the HTML files without the external gallery database.
+    index = tmp_path / "index.html"
+    index.write_bytes((Path(__file__).parent / "fixtures/pre_rename_index.html").read_bytes())
+    old_report = tmp_path / "tutorials/censored-normal.html"
+    old_report.parent.mkdir()
+    original = (
+        b"<!doctype html>\n<html><head><title>PyMC model</title></head><body>"
+        b'<script id="model-data" type="application/json">{}</script></body></html>'
+    )
+    old_report.write_bytes(original)
+
+    build.build_gallery(tmp_path, "zero-inflated-poisson")
+
+    updated = index.read_text()
+    assert "Prior Glass" in updated
+    assert 'href="tutorials/censored-normal.html"' in updated
+    assert 'href="tutorials/zero-inflated-poisson.html"' in updated
+    assert old_report.read_bytes() == original
+
+
 @pytest.mark.parametrize("annotated_export", [False, True])
 def test_legacy_record_cannot_retire_a_personal_replacement(tmp_path, annotated_export):
     key = "censored-normal"

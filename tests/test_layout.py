@@ -3,7 +3,7 @@ import json
 import pytest
 from quickjs import Context
 
-from pymc_visualizer._layout import _layout_script
+from priorglass._layout import _layout_script
 
 
 @pytest.mark.parametrize(

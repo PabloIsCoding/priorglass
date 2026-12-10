@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from pymc_visualizer._coordinates import model_positions
-from pymc_visualizer._draws import DrawAlignment, axis_positions
+from priorglass._coordinates import model_positions
+from priorglass._draws import DrawAlignment, axis_positions
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–23 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
+Milestones 1–24 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
 
 ## Project history
 
@@ -30,6 +30,7 @@ Milestones 1–23 are complete. The [offline gallery](README.md#offline-model-ga
 | [21 · Missing gallery details](#21-restore-missing-details-in-the-gallery) | The coal report shows both switchpoint bounds and how it restores missing counts. Named distribution parameters, café visit counts and a fitted trolley slice expose values already present in the models and draws. The inspectors explain where to find grouped and categorical results. |
 | [22 · PyMC 6 migration](#22-migrate-the-exporter-to-pymc-6) | Modelers can export a PyMC 6.4 model before sampling or pass its sampled `xarray.DataTree` to the same API. All 22 rebuilt reports preserve the graph, model distributions, formulas and data summaries used to explain the model offline. |
 | [23 · Selective sharing](#23-choose-what-goes-into-a-shared-report) | Authors can choose which draws, summaries, recorded values, predictive overlays and coordinate labels to share, then preview the contents and exact file size. The radon example shares county intervals and an observed histogram while keeping individual household readings out of the file. |
+| [24 · Prior Glass](#24-rename-the-project-to-prior-glass) | The package, examples and reports now share the Prior Glass name. Modelers use `import priorglass as pg` to preview and export. Existing offline galleries can be rebuilt under the new name. |
 
 ## 1. Export one model end to end
 
@@ -454,3 +455,14 @@ For dimensions whose labels are withheld, use consistent positional labels acros
 2. Use synthetic distinctive labels, readings and draws; inspect the serialized report and the rendered views. Check both direct fields and copied layers, including a withheld coefficient used in a relationship, a time coordinate, and predictor locations used for a predictive overlay. Exercise permuted draw coordinates, a model-only export, and global zero limits. An invalid selection must leave an existing destination intact.
 3. Use a fitted parameter with 2,000 coordinates beside a selected scalar. Preview and export with and without that parameter's draws. Verify the inventory against the payload and the file's byte count, confirm the scalar retains the same draws, and record the two file sizes. The omitted sample matrix must contribute zero entries to the selective file.
 4. Run the README checks, add the selective-export example to the README, and hand off the default and selective radon files under `reports/review/23/` with `alpha` and `y_like` as the nodes to open.
+
+## 24. Rename the project to Prior Glass
+
+**Completed.** The installed wheel rebuilt all 22 gallery reports. Open `alpha` in the [radon report](reports/review/24/radon.html) to inspect the four county intercepts offline.
+
+Install the `priorglass` distribution and use `import priorglass as pg` in a PyMC notebook. Call `pg.export_html(model, path)` before sampling, or pass fitted draws and use `pg.preview_export` to see what the recipient will get. The README, examples, browser tab and gallery should all identify the same tool.
+
+### Acceptance and handoff
+
+- From the installed wheel outside the checkout, run the documented import, preview and export. Verify that the preview's byte count matches the file, the MIT notice is present, and a recipient can open the report offline and inspect a variable.
+- Verify that rebuilding a gallery created under the earlier name preserves its links and existing protections for unrelated files. Rebuild the public gallery and hand off the radon report with `alpha` as the node to open.
