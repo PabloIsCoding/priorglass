@@ -80,6 +80,26 @@ def _literal(text):
     return {"op": "literal", "text": text}
 
 
+def _compact_float(value):
+    text = format(value, ".4g")
+    if "e" not in text and float(text) == value:
+        return str(value)
+    return text
+
+
+def _compact_array(values):
+    if isinstance(values, list):
+        return "[" + ", ".join(map(_compact_array, values)) + "]"
+    return _compact_float(values)
+
+
+def _number_literal(value):
+    tree = _literal(str(value))
+    if isinstance(value, float | np.floating) and (text := _compact_float(value)) != tree["text"]:
+        tree["compact"] = text
+    return tree
+
+
 def _is_none(index):
     return index is None or isinstance(getattr(index, "type", None), NoneTypeT)
 
@@ -234,17 +254,22 @@ def _expression(var, refs, budget, constants):
     if var in refs:
         return {"op": "ref", "id": refs[var]}
     if isinstance(var, ScalarConstant):
-        return _literal(str(var.data))
+        return _number_literal(var.data)
     if isinstance(var, TensorConstant):
         if var.data.ndim == 0:
-            return _literal(str(var.data.item()))
-        tree = (
-            _literal(f"array({var.data.tolist()!r})")
-            if (constants is None or constants.visible)
+            return _number_literal(var.data.item())
+        tree = {"op": "array_shape", "shape": list(var.data.shape)}
+        if (
+            (constants is None or constants.visible)
             and var.data.size <= 8
             and all(length <= 8 for length in var.data.shape)
-            else {"op": "array_shape", "shape": list(var.data.shape)}
-        )
+        ):
+            values = var.data.tolist()
+            tree = _literal(f"array({values!r})")
+            if var.data.dtype.kind == "f":
+                text = f"array({_compact_array(values)})"
+                if text != tree["text"]:
+                    tree["compact"] = text
         if constants is not None and constants.visible:
             # Keep the leaf alive for as long as its array can be looked up by identity.
             constants[id(tree)] = (tree, var.data)
@@ -394,36 +419,39 @@ def array_constant(tree, constants):
     return None
 
 
-def expression_text(expr, names, min_precedence=0):
-    op = expr["op"]
-    if "label" in expr:
-        return expr["label"]
-    if op == "ref":
-        return names[expr["id"]]
-    if op == "literal":
-        text = expr["text"]
-        return f"({text})" if text.startswith("-") and min_precedence >= 4 else text
-    if op == "array_shape":
-        dimensions = " × ".join(map(str, expr["shape"]))
-        return f"fixed array (shape {dimensions})"
-    args = expr["args"]
-    if op == "index":
-        base, *indices = args
-        items = ", ".join(expression_text(index, names) for index in indices) or "()"
-        return f"{expression_text(base, names, 4)}[{items}]"
-    if op == "slice":
-        parts = [expression_text(part, names) if part is not None else "" for part in args]
-        return ":".join(parts if parts[-1] else parts[:2])
-    if op == "switch":
-        condition, yes, no = (expression_text(arg, names) for arg in args)
-        text = f"{yes} if {condition} else {no}"
-        return f"({text})" if min_precedence else text
-    if op in _INFIX:
-        symbol, precedence = _INFIX[op]
-        text = f" {symbol} ".join(expression_text(arg, names, precedence + 1) for arg in args)
-        return f"({text})" if precedence < min_precedence else text
-    items = [expression_text(arg, names) for arg in args]
-    if op == "vector":
-        return f"[{', '.join(items)}]"
-    items.extend(f"{label}={value!r}" for label, value in expr.get("options", {}).items())
-    return f"{op}({', '.join(items)})"
+def expression_text(expr, names, *, compact=False):
+    def render(tree, min_precedence=0):
+        op = tree["op"]
+        if "label" in tree:
+            return tree["label"]
+        if op == "ref":
+            return names[tree["id"]]
+        if op == "literal":
+            text = tree.get("compact", tree["text"]) if compact else tree["text"]
+            return f"({text})" if text.startswith("-") and min_precedence >= 4 else text
+        if op == "array_shape":
+            dimensions = " × ".join(map(str, tree["shape"]))
+            return f"fixed array (shape {dimensions})"
+        args = tree["args"]
+        if op == "index":
+            base, *indices = args
+            items = ", ".join(map(render, indices)) or "()"
+            return f"{render(base, 4)}[{items}]"
+        if op == "slice":
+            parts = [render(part) if part is not None else "" for part in args]
+            return ":".join(parts if parts[-1] else parts[:2])
+        if op == "switch":
+            condition, yes, no = map(render, args)
+            text = f"{yes} if {condition} else {no}"
+            return f"({text})" if min_precedence else text
+        if op in _INFIX:
+            symbol, precedence = _INFIX[op]
+            text = f" {symbol} ".join(render(arg, precedence + 1) for arg in args)
+            return f"({text})" if precedence < min_precedence else text
+        items = list(map(render, args))
+        if op == "vector":
+            return f"[{', '.join(items)}]"
+        items.extend(f"{label}={value!r}" for label, value in tree.get("options", {}).items())
+        return f"{op}({', '.join(items)})"
+
+    return render(expr)

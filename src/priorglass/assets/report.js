@@ -722,10 +722,16 @@ function showDistribution(node, parents) {
     const statement = args => mathRow(
       mathIdentifier(nodeLabel), mathOperator("∼", "after"), mathCall(family, args),
     );
-    const text = parameters.map(parameter => parameter.name + "=" + (parameter.expression ?? "?"));
+    const text = compact => {
+      const args = parameters.map(parameter => {
+        const expression = compact ? parameter.compact_expression ?? parameter.expression : parameter.expression;
+        return parameter.name + "=" + (expression ?? "?");
+      });
+      return node.name + " ~ " + family + "(" + args.join(", ") + ")";
+    };
     showEquation(panel,
       statement(parameters.map(mathDistributionParameter)),
-      node.name + " ~ " + family + "(" + text.join(", ") + ")",
+      text(false), text(true),
       () => {
         const modelLabels = new Set([nodeLabel, ...parents.map(edge => equationNames.get(edge.source))]);
         const parameterName = parameter => {
@@ -754,7 +760,12 @@ function showDistribution(node, parents) {
   append(panel, "p", displayName);
   if (parameters?.length) {
     description(panel, parameters.map(parameter =>
-      [parameter.name, parameter.expression ?? parameter.note ?? "Expression unavailable"]));
+      [parameter.name, parameter.compact_expression ?? parameter.expression
+        ?? parameter.note ?? "Expression unavailable"]));
+    const rounded = parameters.filter(parameter => parameter.compact_expression !== undefined);
+    if (rounded.length) {
+      showPlainText(panel, rounded.map(parameter => parameter.name + " = " + parameter.expression).join("\n"));
+    }
   } else if (parameters === null) {
     append(panel, "p", "Parameter expressions unavailable", "muted");
   }
@@ -771,7 +782,7 @@ function showFormula(node) {
     mathIdentifier(equationNames.get(node.id)),
     mathOperator("=", "after"),
     mathExpression(node.formula_tree, equationNames),
-  ), node.name + " = " + node.formula);
+  ), node.name + " = " + node.formula, node.name + " = " + (node.compact_formula ?? node.formula));
   if (node.formula_note) append(panel, "p", node.formula_note);
 }
 

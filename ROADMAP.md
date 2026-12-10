@@ -1,8 +1,8 @@
 # Roadmap
 
-Milestones 1–27 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
+Milestones 1–28 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
 
-The latest milestone restores missing equations in forecast models. [Milestone 27](#27-recover-the-missing-forecast-equations)
+The latest milestone shortens numeric literals in graph previews and inspector equations. [Milestone 28](#28-round-numbers-in-equations)
 
 ## Project history
 
@@ -36,6 +36,7 @@ The latest milestone restores missing equations in forecast models. [Milestone 2
 | [25 · Small array comparisons](#25-compare-small-arrays-when-opening-a-variable) | Readers can compare a small array on first click and select a cell to inspect its draws. The forest model shows the full species mix for both forests in one retained draw, and the café model shows both coefficients for both cafés. |
 | [26 · Plot selection](#26-choose-the-opening-plot-from-what-the-values-represent) | Model operators and coordinate roles determine the opening plot. Readers can compare category probabilities across forests in one draw, inspect regional measurements with their errors, and see a verified model function before sampling. |
 | [27 · Forecast equations](#27-recover-the-missing-forecast-equations) | Readers can inspect prior bounds that depend on model inputs, inverse CDF transforms, cumulative operations, and longer deterministic equations. |
+| [28 · Rounded equations](#28-round-numbers-in-equations) | Graph previews and inspectors show long floating-point values to four significant digits. Shorter equations leave more room for the graph, and readers can copy the original precision from **Plain text**. |
 
 ## 1. Export one model end to end
 
@@ -577,3 +578,12 @@ The exporter displays `erfc`, `erfinv`, `expm1`, and `log1p` in model equations.
 
 - The unsampled synthetic export shows both bounds for fixed and conditional Uniform variables and the formulas for their transforms. The regressions check cumulative axes, the size limit for much larger expressions, and selective exports that withhold array values and draws.
 - From an installed wheel, offline Chromium at phone width shows both MathML and copyable plain text for the conditional bounds, inverse transform, cumulative path, and longer equation. The plotted path matches the supplied draws.
+
+## 28. Round numbers in equations
+
+**Completed.** Open `tilt` in the [synthetic report](reports/review/28/rounded_equations.html) to see `Normal(μ=2.718, σ=0.3)` in a 400 px inspector. The graph card uses the same values. **Plain text** gives the original mean of `2.718281828459045` and scale of `0.30000000000000004`. Open `adjusted` for a signed array with scientific notation or `scaled` for a relationship plot computed at full precision.
+
+- Use up to four significant digits for long floating-point literals. Keep short numbers legible, preserve signs, and use scientific notation for very small or large magnitudes. Apply this to model formulas, distribution parameters and published small arrays, including nested expressions. Preserve integers, indices, shape dimensions, variable names and string labels exactly.
+- Use the displayed equation to size the inspector. Preserve wrapping, parameter stacking and keyboard scrolling for equations that still need the space. The reader can reach the full expression offline, including on a phone and in the plain-text browser fallback.
+- Format only the display. Probability curves, function plots, draw values and exact expressions must continue to use the model’s original precision. Shape-only array descriptions must keep withheld entries out of both compact and exact text.
+- Verify scalar parameters and a two-dimensional array with positive, negative and scientific-notation values in a synthetic offline report. Check graph previews, desktop panel width, phone layout, exact copy and selective export. Hand off that report under `reports/review/28/` with the prior and the deterministic node to open.

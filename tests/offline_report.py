@@ -47,6 +47,52 @@ def open_coordinate_detail(panel):
     panel.get_by_role("button", name="At one coordinate", exact=True).click()
 
 
+def test_offline_rounding_fits_inspector_and_preserves_exact_copy(rounding_model, tmp_path):
+    report = export_html(rounding_model, tmp_path / "rounding.html")
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
+        page.goto(report.as_uri())
+        inspector = open_variable(page, "tilt")
+        expect(inspector.locator("math")).to_have_text("tilt∼Normal(μ=2.718,σ=0.3)")
+        assert inspector.bounding_box()["width"] <= 405
+        inspector.get_by_text("Plain text", exact=True).press("Enter")
+        expect(inspector.locator(".equation-text code")).to_have_text(
+            "tilt ~ Normal(mu=2.718281828459045, sigma=0.30000000000000004)"
+        )
+        page.keyboard.press("Escape")
+        page.set_viewport_size({"width": 390, "height": 844})
+        inspector = open_variable(page, "adjusted")
+        math = inspector.locator("math")
+        expect(math).to_contain_text("0.1235")
+        expect(math).to_contain_text("6.789")
+        expect(math).to_contain_text("8.765")
+        expect(math).not_to_contain_text("0.123456789")
+        assert inspector.evaluate("el => el.scrollWidth === el.clientWidth")
+        inspector.get_by_text("Plain text", exact=True).press("Enter")
+        plain = inspector.locator(".equation-text code")
+        for value in ("-0.12345678901234", "6.789123456789e-11", "8.765432198765e+42"):
+            expect(plain).to_contain_text(value)
+        page.keyboard.press("Escape")
+        inspector = open_variable(page, "tagged")
+        expect(inspector.locator("math")).to_have_text(
+            "tagged=channel_1.234567890123+9007199254740993"
+        )
+
+        fallback = browser.new_page(offline=True, viewport={"width": 390, "height": 844})
+        fallback.add_init_script("window.MathMLElement = undefined")
+        fallback.goto(report.as_uri())
+        inspector = open_variable(fallback, "tilt")
+        expect(inspector.locator("section > code")).to_have_text(
+            "tilt ~ Normal(mu=2.718, sigma=0.3)"
+        )
+        inspector.get_by_text("Plain text", exact=True).press("Enter")
+        expect(inspector.locator(".equation-text code")).to_have_text(
+            "tilt ~ Normal(mu=2.718281828459045, sigma=0.30000000000000004)"
+        )
+        browser.close()
+
+
 def test_offline_forecast_equations_with_prior_paths(forecast_model, tmp_path):
     prior = az.from_dict(
         {"prior": {"path": np.array([[[1.25, 2.5, 3.75], [2.0, 3.0, 4.0]]])}},

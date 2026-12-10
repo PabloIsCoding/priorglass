@@ -338,7 +338,7 @@ code { display: block; padding: .55rem .7rem; border-radius: .45rem; background:
   cursor: pointer;
   font-size: .85rem;
 }
-.equation-text code { margin-top: .35rem; }
+.equation-text code { margin-top: .35rem; white-space: pre-wrap; }
 
 #inspector.relationship-expanded:has(.relationship[open]) {
   width: min(max(64rem, var(--inspector-width)), calc(100vw - var(--inset) * 2));

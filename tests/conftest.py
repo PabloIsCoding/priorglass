@@ -38,6 +38,21 @@ def probability_name():
 
 
 @pytest.fixture(scope="module")
+def rounding_model():
+    with pm.Model() as model:
+        tilt = pm.Normal("tilt", 2.718281828459045, 0.1 + 0.2)
+        adjustments = np.array(
+            [[-0.12345678901234, 6.789123456789e-11], [8.765432198765e42, 0.125]]
+        )
+        pm.Deterministic("adjusted", tilt + adjustments)
+        channel = pm.Normal("channel_1.234567890123")
+        pm.Deterministic("tagged", channel + 9007199254740993)
+        predictor = pm.Data("predictor", [-1.25, 0.75])
+        pm.Deterministic("scaled", predictor * 2.718281828459045)
+    return model
+
+
+@pytest.fixture(scope="module")
 def forecast_model():
     with pm.Model(coords={"year": [1, 3, 5]}) as model:
         mode = pm.Bernoulli("mode", 0.4)

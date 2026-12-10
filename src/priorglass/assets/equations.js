@@ -91,8 +91,9 @@ function mathExpression(tree, names, minPrecedence = 0) {
   if (tree.label) return mathIdentifier(tree.label);
   if (op === "ref") return mathIdentifier(names.get(tree.id));
   if (op === "literal") {
-    const value = mathLiteral(tree.text);
-    return tree.text.startsWith("-") && minPrecedence >= 4 ? mathFence([value]) : value;
+    const text = tree.compact ?? tree.text;
+    const value = mathLiteral(text);
+    return text.startsWith("-") && minPrecedence >= 4 ? mathFence([value]) : value;
   }
   if (op === "array_shape") {
     return mathElement("mtext", ["fixed array (shape " + tree.shape.join(" × ") + ")"]);
@@ -151,9 +152,16 @@ function mathExpression(tree, names, minPrecedence = 0) {
   return op === "vector" ? mathFence(mathList(children), "[", "]") : mathCall(op, children);
 }
 
-function showEquation(panel, equation, text, stacked) {
+function showPlainText(panel, text) {
+  const plain = append(panel, "details", undefined, "equation-text");
+  append(plain, "summary", "Plain text");
+  append(plain, "code", text);
+}
+
+function showEquation(panel, equation, text, compactText, stacked) {
   if (!nativeMath) {
-    append(panel, "code", text);
+    append(panel, "code", compactText);
+    if (compactText !== text) showPlainText(panel, text);
     return;
   }
   const viewport = append(panel, "div", undefined, "equation");
@@ -164,9 +172,7 @@ function showEquation(panel, equation, text, stacked) {
   math.setAttribute("display", "block");
   viewport.append(math);
   equationLayouts.set(viewport, { math, equation, stacked });
-  const plain = append(panel, "details", undefined, "equation-text");
-  append(plain, "summary", "Plain text");
-  append(plain, "code", text);
+  showPlainText(panel, text);
 }
 
 function horizontalPadding(element) {

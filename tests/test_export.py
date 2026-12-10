@@ -10,7 +10,7 @@ import pytensor.tensor as pt
 import pytest
 import xarray as xr
 from pymc.ode import DifferentialEquation
-from scipy.stats import truncnorm
+from scipy.stats import norm, truncnorm
 
 from priorglass import export_html
 from priorglass._expressions import array_constant, inspect_expression
@@ -21,6 +21,40 @@ def payload(report):
         r'<script id="model-data" type="application/json">(.*?)</script>', report, re.S
     )
     return json.loads(match[1])
+
+
+def test_graph_previews_round_numeric_literals_only(rounding_model, tmp_path):
+    report = payload(export_html(rounding_model, tmp_path / "rounding.html").read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    assert nodes["tilt"]["card"]["lines"][0] == "Normal(2.718, 0.3)"
+    adjusted = nodes["adjusted"]["card"]["lines"][0]
+    assert "-0.1235" in adjusted
+    assert re.search(r"6\.789e-0?11", adjusted, re.I)
+    assert re.search(r"8\.765e\+?42", adjusted, re.I)
+    assert "0.125" in adjusted
+    assert nodes["tagged"]["card"]["lines"][0] == "channel_1.234567890123 + 9007199254740993"
+
+
+def test_rounding_respects_unpublished_array_constants(rounding_model, tmp_path):
+    report = payload(export_html(rounding_model, tmp_path / "hidden.html", publish={}).read_text())
+    node = next(node for node in report["nodes"] if node["name"] == "adjusted")
+    assert "fixed array (shape 2 × 2)" in node["card"]["lines"][0]
+    for digits in ("0.12345678901234", "0.1235", "6.789", "8.765"):
+        assert digits not in json.dumps(node)
+
+
+def test_rounding_preserves_model_plot_calculations(rounding_model, tmp_path):
+    report = payload(export_html(rounding_model, tmp_path / "precision.html").read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    mean, sigma = 2.718281828459045, 0.1 + 0.2
+    chart = nodes["tilt"]["chart"]
+    np.testing.assert_allclose(chart["y"], norm.pdf(chart["x"], mean, sigma), rtol=1e-12)
+
+    relationships = report["relationships"]
+    (target,) = relationships["targets"][nodes["scaled"]["id"]]
+    plot = relationships["plots"][target["plot"]]
+    grid = np.asarray(plot["axes"][0]["values"])
+    np.testing.assert_array_equal(plot["sources"]["model"]["values"][0][0], grid * mean)
 
 
 @pytest.fixture(scope="module")

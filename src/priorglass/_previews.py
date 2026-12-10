@@ -3,6 +3,8 @@
 from itertools import zip_longest
 from math import prod
 
+from ._expressions import expression_text
+
 _GROUP_ROWS = 4
 
 
@@ -31,7 +33,28 @@ def _distribution(node):
         for p in parameters
     ):
         return family
-    return f"{family}({', '.join(p['expression'] for p in parameters)})"
+    args = [param.get("compact_expression", param["expression"]) for param in parameters]
+    return f"{family}({', '.join(args)})"
+
+
+def _compact_parameters(distribution, names):
+    for parameter in distribution.get("parameters") or ():
+        if tree := parameter.get("tree"):
+            compact = expression_text(tree, names, compact=True)
+        elif component := parameter.get("distribution"):
+            _compact_parameters(component, names)
+            params = component.get("parameters") or ()
+            if not any("compact_expression" in param for param in params):
+                continue
+            args = [
+                f"{param['name']}={param.get('compact_expression', param['expression']) or '?'}"
+                for param in params
+            ]
+            compact = f"{component['family']}({', '.join(args)})"
+        else:
+            continue
+        if compact != parameter["expression"]:
+            parameter["compact_expression"] = compact
 
 
 def _preview(*lines, kind=None, source=None):
@@ -109,9 +132,16 @@ def describe_previews(description):
         for coefficient in group["coefficients"]
     }
     children = {edge["target"] for edge in description["edges"]}
+    names = {node["id"]: node["name"] for node in description["nodes"]}
     for node in description["nodes"]:
         node_id = node["id"]
         role = node["role"]
+        if tree := node.get("formula_tree"):
+            compact = expression_text(tree, names, compact=True)
+            if compact != node["formula"]:
+                node["compact_formula"] = compact
+        if distribution := node["distribution"]:
+            _compact_parameters(distribution, names)
         dims = _dimensions(node)
         sources = draws.get(node_id, {})
         group = None
@@ -139,7 +169,8 @@ def describe_previews(description):
         else:
             label = "Log probability contribution" if role == "Potential" else "Deterministic"
             preview = _preview(
-                node["formula"] or label, dims or (label if role == "Potential" else None)
+                node.get("compact_formula", node["formula"]) or label,
+                dims or (label if role == "Potential" else None),
             )
         card = preview
         if role == "Free" and node["chart"]:
