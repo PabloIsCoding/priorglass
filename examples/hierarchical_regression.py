@@ -1,5 +1,6 @@
 """Export a grouped logistic regression before fitting."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -26,7 +27,12 @@ def build_model():
     return model
 
 
+def write_report(path):
+    return export_html(build_model(), path)
+
+
 if __name__ == "__main__":
-    path = Path("reports/hierarchical_model.html")
-    path.parent.mkdir(exist_ok=True)
-    print(export_html(build_model(), path))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from examples.gallery.build import build_feature_examples
+
+    build_feature_examples("hierarchical_model")

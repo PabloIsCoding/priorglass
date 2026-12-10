@@ -1,5 +1,6 @@
 """Export linear and grouped logistic relationships with prior and posterior draws."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -62,11 +63,11 @@ def write_report(model, path):
             idata, extend_inferencedata=True, random_seed=42, progressbar=False
         )
     idata.extend(prior)
-    print(export_html(model, path, idata=idata, include_predictive=True, max_draws=200))
+    return export_html(model, path, idata=idata, include_predictive=True, max_draws=200)
 
 
 if __name__ == "__main__":
-    output = Path("reports")
-    output.mkdir(exist_ok=True)
-    write_report(linear_model(), output / "linear_relationships.html")
-    write_report(grouped_model(), output / "grouped_relationships.html")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from examples.gallery.build import build_feature_examples
+
+    build_feature_examples("linear_relationships", "grouped_relationships")

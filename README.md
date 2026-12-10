@@ -34,9 +34,9 @@ Pass `max_values=0` to omit data and observation summaries when sharing a report
 uv run python examples/linear_regression.py
 ```
 
-The example writes `reports/linear_regression.html`. See the [roadmap](ROADMAP.md) for planned model coverage.
+The example writes `reports/gallery/features/linear_regression.html`. See the [roadmap](ROADMAP.md) for planned model coverage.
 
-Run `uv run python examples/hierarchical_regression.py` to see indexed group effects and a log-probability contribution in `reports/hierarchical_model.html`.
+Run `uv run python examples/hierarchical_regression.py` to see indexed group effects and a log-probability contribution in `reports/gallery/features/hierarchical_model.html`.
 
 ### Prior and posterior draws
 
@@ -57,7 +57,7 @@ Grouped coefficients open with a forest plot of posterior medians and 94% highes
 
 `max_draws` defaults to 500 per variable, group, and coordinate. When a group has more samples, the exporter takes evenly spaced draws across the flattened chains. Use zero to omit draws from the HTML.
 
-The example below writes `reports/fitted_regression.html`. Open `beta`, select `width`, and switch the graph between views to compare the model prior and fitted draws for that coefficient.
+The example below writes `reports/gallery/features/fitted_regression.html`. Open `beta`, select `width`, and switch the graph between views to compare the model prior and fitted draws for that coefficient.
 
 ```sh
 uv run python examples/fitted_regression.py
@@ -83,7 +83,7 @@ export_html(
 
 When `visit` contains IDs and the times are in a one-dimensional `pm.Data` variable on `visit`, add `"data": "yearfraction"` to its settings. Set a dimension's entry to `False` to skip automatic selection. Recorded observations, data values, and data-backed clocks require `include_observed_points=True` and a positive `max_values`. Open **All values** for the aggregate histogram and statistics.
 
-Run `uv run python examples/time_series.py` and open `reports/fractional_years.html`. Open `level` to compare supplied paths for North and South and `reading` to compare the recorded series.
+Run `uv run python examples/time_series.py` and open `reports/gallery/features/fractional_years.html`. Open `level` to compare supplied paths for North and South and `reading` to compare the recorded series.
 
 ### Relationship plots
 
@@ -93,7 +93,7 @@ For an expression such as `weights[1, 0] * x`, the exporter uses a draw only whe
 
 When a coefficient vector has no declared dimension, the exporter can identify its feature order from a design matrix, including through elementwise calculations such as `X @ (2 * weights)`. For example, saving those weights under the design matrix's feature dimension lets the report match reordered feature labels. If labels are missing or a custom axis admits multiple orders, the report omits curves that depend on that order. This can happen when the integers `[1, 0]` could be either feature labels or positions.
 
-Run `uv run python examples/relationship_regression.py` for `reports/linear_relationships.html` and `reports/grouped_relationships.html`. In the first, open `mu`, the inline mean on `y`, and `x_squared`. In the grouped report, open `log_odds` and `probability` and choose a group. For the two-feature regression, open `mu` in `reports/fitted_regression.html` and switch between a surface and a 2D slice.
+Run `uv run python examples/relationship_regression.py` for `reports/gallery/features/linear_relationships.html` and `reports/gallery/features/grouped_relationships.html`. In the first, open `mu`, the inline mean on `y`, and `x_squared`. In the grouped report, open `log_odds` and `probability` and choose a group. For the two-feature regression, open `mu` in `reports/gallery/features/fitted_regression.html` and switch between a surface and a 2D slice.
 
 The exporter recognizes one or two numeric predictors, row-by-feature design matrices in matrix–vector products, grouped coefficients, and pointwise operations such as arithmetic, powers, logs, and sigmoid. Reductions over the observation axis are unavailable on a grid. Integer predictors use discrete settings. The report uses finite data ranges by default.
 
@@ -121,16 +121,20 @@ export_html(
 
 Give a range for each data axis when using `max_values=0`. Set `include_predictive=True` to embed locations for matching predictor rows and offer a **Predictive outcomes** overlay for Normal and Bernoulli likelihoods. For a design matrix, the exporter identifies the row and feature axes in `idata.constant_data`, then verifies the saved predictor values and coordinates against the model. The overlay requires an unambiguous axis mapping. A fixed parameter must match its value in the saved draws used for the overlay. The overlay shows 90% intervals for Normal outcomes and the fraction of replicated ones for Bernoulli outcomes.
 
-### Gallery of PyMC examples
+### Offline model gallery
 
-After development setup, build the gallery and open `reports/gallery/index.html`. The inputs are bundled with the example builders. The index lists the tutorial sources, nodes to inspect, and results of the numerical checks.
+After development setup, build the gallery and open `reports/gallery/index.html`. Choose a tutorial model or a feature example. Each entry describes its data and draws, tells you which node to inspect, and links to the original tutorial where applicable. The builders include all the inputs.
 
 ```sh
 uv run python examples/gallery/build.py
 uv run python examples/gallery/build.py radon
 ```
 
-The second command regenerates just the radon report and updates its index entry. Where the gallery uses draws, it verifies the visualizations with short, seeded runs. You can move the gallery directory and open it offline.
+The second command regenerates just radon and refreshes the index. The reports live in `tutorials/` and `features/` beneath the index. You can move the whole gallery and browse it offline, or share an individual report. Pass `--output PATH` to build elsewhere.
+
+Running a feature example directly also refreshes the index. When rebuilding an older gallery, the builder brings linked tutorial exports into `tutorials/`. It retires a flat export and its old build record when it can verify the report against a gallery export. Otherwise it keeps the original file. A conflict with an unrelated index or report stops publication. Use a fresh `--output` directory to build alongside those files.
+
+The builder stores report fingerprints and descriptions in a hidden SQLite file beside the gallery. You can browse the gallery offline without that file. After moving just the HTML, a rebuild keeps the existing links and marks data and sampling details as unavailable for untouched reports. Keep the database beside the gallery if you plan to replace existing reports with exports that have different contents.
 
 In **Zero-inflated Poisson**, open `y_obs` to see the two ways a zero can arise. In **Censored Normal**, open `obs` to see how measurements outside the bounds are recorded. Both reports use synthetic observations and open before fitting.
 
@@ -169,20 +173,18 @@ The build produces a wheel and source archive in `dist/`. Install the freshly bu
 ```bash
 wheel_python=.cache/wheel-venv/bin/python
 uv pip install --offline --python "$wheel_python" --reinstall-package pymc-visualizer dist/*.whl
-"$wheel_python" -I examples/linear_regression.py
-"$wheel_python" -I -m pytest -s tests/offline_report.py
+"$wheel_python" -I -m pytest -s tests/offline_report.py tests/gallery_report.py tests/offline_gallery.py
 ```
 
-The example writes `reports/linear_regression.html`. The browser tests open standalone reports in offline Chromium and verify graph and keyboard interaction, equation layout, and the plain-text fallback. The check with 100,000 observations prints the report size and load time. CI runs the same checks.
+The checks export into pytest temporary directories. They verify the tutorial reports against the original inputs and draws, rebuild radon on its own, and browse the gallery offline after moving it. The standalone report tests cover graph and keyboard interaction, equation layout, and the plain-text fallback. The check with 100,000 observations prints the report size and load time. CI runs the same checks.
 
-To regenerate and verify the full gallery using the installed wheel, run the following in the same shell.
+To build the gallery for browsing from the installed wheel, run this in the same shell.
 
 ```bash
-"$wheel_python" examples/gallery/build.py
-"$wheel_python" -I -m pytest tests/offline_gallery.py
+"$wheel_python" -I examples/gallery/build.py
 ```
 
-On systems without Python C headers, you can select the Numba backend for the gallery build alone by prefixing its command with `PYTENSOR_FLAGS="${PYTENSOR_FLAGS:+$PYTENSOR_FLAGS,}cxx=,mode=NUMBA"`.
+On systems without Python C headers, you can select the Numba backend by prefixing the gallery build or gallery tests with `PYTENSOR_FLAGS="${PYTENSOR_FLAGS:+$PYTENSOR_FLAGS,}cxx=,mode=NUMBA"`. Save dedicated visual review exports in `reports/review/<milestone>/` and retire them when review closes.
 
 ### Sandbox permissions and system packages
 

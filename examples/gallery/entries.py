@@ -1,10 +1,18 @@
 """Source references and data provenance for the gallery index."""
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 
-import models
+from examples import (
+    fitted_regression,
+    hierarchical_regression,
+    linear_regression,
+    relationship_regression,
+    time_series,
+)
+
+from . import models
 
 
 @dataclass(frozen=True)
@@ -15,6 +23,7 @@ class Entry:
     citation: str
     data: str
     known_draws: Callable | None = None
+    walkthrough: str = field(kw_only=True)
 
 
 LINEAR_URL = (
@@ -40,6 +49,10 @@ ENTRIES = {
         LINEAR_URL,
         LINEAR_CITATION,
         LINEAR_DATA + " Uses the original NumPy predictor.",
+        walkthrough=(
+            "Open slope to compare prior and posterior draws. Open y for the observed histogram "
+            "and the mean relationship over the fixed NumPy predictor, labeled Predictor."
+        ),
     ),
     "linear-regression-data": Entry(
         "Linear regression with a named predictor",
@@ -47,6 +60,10 @@ ENTRIES = {
         LINEAR_URL,
         LINEAR_CITATION,
         LINEAR_DATA + " Adaptation using pm.Data for x.",
+        walkthrough=(
+            "Open y and its mean relationship to switch between prior and posterior lines and show "
+            "observed points. Follow the named x node into y."
+        ),
     ),
     "radon": Entry(
         "Multilevel radon regression",
@@ -58,6 +75,10 @@ ENTRIES = {
         "Half of each county's measurements are from the basement. "
         "County intercepts are 0.3, 0.8, 1.25, and 1.7. "
         "The simulated floor effect is −0.6 and the normal noise SD is 0.4.",
+        walkthrough=(
+            "Open alpha to compare county intercepts in the forest plot. Select a county, then "
+            "open the mean relationship on y_like to compare floors and show predictive intervals."
+        ),
     ),
     "coal-disasters": Entry(
         "Coal mine disasters",
@@ -67,6 +88,10 @@ ENTRIES = {
         "PyMC v5.16.1 · Introductory Overview · Coal mining disasters",
         "Jarrett’s UK annual counts from the tutorial (1851–1961). "
         "A NumPy mask preserves the two missing years.",
+        walkthrough=(
+            "Open switchpoint for the prior over years and disasters_observed for the piecewise "
+            "rate and gaps in 1890 and 1934. The disasters reconstruction formula is unavailable."
+        ),
     ),
     "stochastic-volatility": Entry(
         "Stochastic volatility",
@@ -77,6 +102,10 @@ ENTRIES = {
         "A normal random walk with step SD 0.08 sets the log scale of Student-t noise "
         "with 8 degrees of freedom and baseline scale 0.01. The report names "
         "exp_volatility to show the Student-t scale separately from log-volatility.",
+        walkthrough=(
+            "Compare the prior paths on volatility and exp_volatility. Open returns to see the "
+            "recorded series and how log-volatility sets the Student-t scale."
+        ),
     ),
     "zero-inflated-poisson": Entry(
         "Zero-inflated Poisson",
@@ -86,6 +115,10 @@ ENTRIES = {
         "Statistical Rethinking with Python and PyMC3 · Chapter 11 · Model m11_4 (Code 11.22)",
         "PyMC 5 adaptation with the original priors and inline sigmoid and exponential. "
         "Eight synthetic counts include three recorded zeros.",
+        walkthrough=(
+            "Open y_obs to see the structural zero and how a Poisson draw can also produce zero. "
+            "Trace the component weights and rate back to ap and al."
+        ),
     ),
     "censored-normal": Entry(
         "Censored Normal",
@@ -95,6 +128,10 @@ ENTRIES = {
         "PyMC Examples · Censored Data Models · Model 2 · April 25, 2026 revision",
         "PyMC 5 adaptation with four synthetic recorded values (−1, −1, 0.3, 1) "
         "and censoring bounds −1 and 1. The prior scales follow the tutorial's bound spacing.",
+        walkthrough=(
+            "Open obs to see the base Normal, recording bounds, and the number of readings at each "
+            "bound."
+        ),
     ),
     "forest-counts-explicit": Entry(
         "Forest counts with explicit probabilities",
@@ -103,6 +140,10 @@ ENTRIES = {
         FOREST_CITATION + " · Explicit mixture",
         FOREST_DATA,
         models.forest_draws,
+        walkthrough=(
+            "Open counts for observed species totals. Follow frac and conc into p, then select "
+            "South and oak to see its supplied probabilities."
+        ),
     ),
     "forest-counts-marginalized": Entry(
         "Marginalized forest counts",
@@ -110,6 +151,10 @@ ENTRIES = {
         FOREST_URL + "#dirichlet-multinomial-model-marginalized",
         FOREST_CITATION + " · Marginalized",
         FOREST_DATA,
+        walkthrough=(
+            "Open counts for observed species totals and trace the Dirichlet-multinomial "
+            "concentration back to frac and conc."
+        ),
     ),
     "ordinal-trolley": Entry(
         "Ordinal trolley responses",
@@ -121,6 +166,10 @@ ENTRIES = {
         "cutpoints and names the predictor phi, the cumulative probabilities p_cum, and the "
         "category probabilities p. Response labels 1–7 map to Categorical indices 0–6.",
         models.trolley_draws,
+        walkthrough=(
+            "Open resp_obs and select Action and intention to see a retained draw’s seven "
+            "probabilities. Follow p and p_cum back to the cutpoints and predictor."
+        ),
     ),
     "measurement-error": Entry(
         "Measurement error in marriage and divorce rates",
@@ -133,6 +182,11 @@ ENTRIES = {
         "and the region dimension. As in the original, both latent vectors start at the "
         "recorded values for fitting.",
         models.measurement_draws,
+        walkthrough=(
+            "Open mar_obs and div_obs and choose Central to compare the recorded values, standard "
+            "errors, and latent estimates. Open mar_est for the explanation of its improper Flat "
+            "prior."
+        ),
     ),
     "cafe-waiting-times": Entry(
         "Café waiting times",
@@ -144,6 +198,10 @@ ENTRIES = {
         "coefficient, and visit axes and saves the expanded Cholesky factor as chol. "
         "Computes the original standard deviations and correlation from the Cholesky rows.",
         models.cafe_draws,
+        walkthrough=(
+            "Follow chol_cov through chol to ab_cafe. Open the mean relationship on wait and "
+            "compare morning and afternoon at Harbor and Market."
+        ),
     ),
     "spatial-tool-counts": Entry(
         "Spatial tool counts",
@@ -156,6 +214,10 @@ ENTRIES = {
         "and saves the original Poisson log rate as log_rate. The counts and supplied draws "
         "serve as separate numerical fixtures.",
         models.spatial_draws,
+        walkthrough=(
+            "Open g to see the distance-based covariance. Choose Reef on the log_rate "
+            "relationship, then open total_tools to see how the log rate becomes the Poisson mean."
+        ),
     ),
     "marginal-gp-regression": Entry(
         "Marginal Gaussian process regression",
@@ -167,6 +229,10 @@ ENTRIES = {
         "PyMC 5 adaptation with the tutorial's Matérn 5/2 kernel, white observation noise and "
         "priors. Names the training inputs X and uses four synthetic observations. "
         "Shows the training likelihood before the tutorial adds its predictive conditional.",
+        walkthrough=(
+            "Open y to see the Matérn 5/2 covariance with observation noise on the diagonal. The "
+            "likelihood integrates out the training function."
+        ),
     ),
     "black-box-likelihood": Entry(
         "Black-box likelihood",
@@ -177,6 +243,10 @@ ENTRIES = {
         "March 2024 revision",
         "PyMC 5 adaptation with the tutorial's Uniform priors, no-gradient NumPy log likelihood, "
         "and ten simulated measurements (seed 716743).",
+        walkthrough=(
+            "Open likelihood to see its observations and inputs. The custom calculation is "
+            "unavailable. Open m and c for their Uniform prior densities."
+        ),
     ),
     "lotka-volterra": Entry(
         "Lotka–Volterra predator–prey model",
@@ -189,5 +259,73 @@ ENTRIES = {
         "Uses synthetic measurements at four times and centers the priors on synthetic inputs. "
         "Names the time and species dimensions and saves the solution as trajectory.",
         models.lotka_volterra_draws,
+        walkthrough=(
+            "Open Y_obs for recorded measurements and trajectory for supplied solver paths. Toggle "
+            "Hare or Lynx to follow one species."
+        ),
+    ),
+}
+
+
+@dataclass(frozen=True)
+class Feature:
+    title: str
+    write: Callable
+    data: str
+    draws: str
+    walkthrough: str
+
+
+FEATURES = {
+    "linear_regression": Feature(
+        "Linear regression before fitting",
+        linear_regression.write_report,
+        "Six synthetic predictor and response pairs.",
+        "Model only.",
+        "Follow beta → mu → y. Open beta for its model prior and y for the recorded responses.",
+    ),
+    "hierarchical_model": Feature(
+        "Hierarchical logistic regression",
+        hierarchical_regression.write_report,
+        "Thirty synthetic binary outcomes across three groups.",
+        "Model only.",
+        "Open probability to trace the indexed group effects. Open penalty for its log-probability "
+        "contribution.",
+    ),
+    "fitted_regression": Feature(
+        "Two-feature regression",
+        fitted_regression.write_report,
+        "Thirty synthetic responses with length and width predictors.",
+        "Short seeded prior and posterior runs.",
+        "Select width on beta and switch fitting views. Open mu to switch between a surface "
+        "and a two-dimensional slice.",
+    ),
+    "linear_relationships": Feature(
+        "Linear relationships",
+        lambda path: relationship_regression.write_report(
+            relationship_regression.linear_model(), path
+        ),
+        "Thirty synthetic responses over a single numeric predictor.",
+        "Short seeded prior, posterior, and posterior predictive runs.",
+        "Open mu and the inline mean on y to compare their lines. Open x_squared to see a curve "
+        "computed from the predictor alone.",
+    ),
+    "grouped_relationships": Feature(
+        "Grouped logistic relationships",
+        lambda path: relationship_regression.write_report(
+            relationship_regression.grouped_model(), path
+        ),
+        "Seventy-two synthetic binary outcomes across three groups.",
+        "Short seeded prior, posterior, and posterior predictive runs.",
+        "Open log_odds and probability. Change groups to see how the same predictor relates "
+        "to each group’s outcomes.",
+    ),
+    "fractional_years": Feature(
+        "Fractional years",
+        time_series.write_report,
+        "Three irregularly spaced synthetic measurements at each of two sites.",
+        "Two supplied synthetic trajectories.",
+        "Open level for the supplied North and South paths. Open reading for the observations "
+        "at the same fractional years.",
     ),
 }

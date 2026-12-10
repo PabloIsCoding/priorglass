@@ -1,6 +1,6 @@
 # Roadmap
 
-Milestones 1–19 are complete. The [local gallery](#6-validate-the-visualizer-against-official-pymc-models) includes sixteen reports based on PyMC tutorials and Statistical Rethinking.
+Milestones 1–20 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples.
 
 ## Project history
 
@@ -25,6 +25,7 @@ Milestones 1–19 are complete. The [local gallery](#6-validate-the-visualizer-a
 | [17 · Explicit and marginalized Gaussian processes](#17-follow-explicit-and-marginalized-gaussian-processes) | In the spatial report, readers can select a society and trace its latent effect into the Poisson log rate. In the marginal regression, the likelihood equation shows how the training function contributes Matérn 5/2 covariance across observations and how measurement noise adds to the diagonal. |
 | [18 · External likelihoods and ODE solvers](#18-inspect-models-with-external-likelihoods-and-ode-solvers) | Readers can inspect a black-box likelihood’s observations and trace its inputs to their priors before sampling. In the predator–prey report, they can trace six inputs through the ODE solver to the observation mean and select either species to inspect its supplied trajectories in time order. |
 | [19 · Time on the horizontal axis](#19-put-time-on-the-horizontal-axis) | Reports recognize time coordinates, and authors can declare numeric times such as fractional years to preserve irregular spacing. Small sets of series open together so readers can compare paths, then hide individual series to follow one in detail. |
+| [20 · Offline gallery](#20-organize-the-gallery-and-clean-up-old-reports) | One index links sixteen tutorial models and six feature examples, with a node to open in every report. Numerical checks run in pytest and rebuild metadata stays beside the gallery, so readers can share just the HTML. |
 
 ## 1. Export one model end to end
 
@@ -97,6 +98,8 @@ The installed-wheel Chromium check measured 1,836,598 bytes and 1,089 ms for its
 ## 6. Validate the visualizer against official PyMC models
 
 Build a local gallery that answers “What can I see when I export a model from the PyMC docs?” Open `reports/gallery/index.html` to choose a model, read which nodes to inspect, and see which checks passed or exposed a limitation. Each entry opens an ordinary standalone report with the graph filling the window.
+
+[Milestone 20](#20-organize-the-gallery-and-clean-up-old-reports) updates this layout and moves the numerical checks into pytest.
 
 ### First four models
 
@@ -341,3 +344,24 @@ If `visit` holds row IDs and the fractions live in `pm.Data("yearfraction", ...,
 - Open `volatility` and `exp_volatility` on their dated prior paths and `returns` on the recorded returns. Check that exponentiation agrees draw by draw. Verify the gaps at 1890 and 1934 on `disasters_observed`, the county forest on radon’s `alpha`, the trolley response selector and the observed summary on the café’s `wait` despite its numbered visits.
 - Use a synthetic `visit` coordinate with year fractions `[0.0, 0.125, 0.75]`. Check the ordinary default, the reader’s manual choice, and the automatic time view after declaring `visit`. Verify that the second interval is five times the first. The same numbers on a dimension named `time` should qualify automatically. Repeat with three sensors and three visits, row IDs and a separate data clock, transposed axes, and reordered prior and posterior labels. Check plotted values against the original arrays.
 - Exercise six and seven series, including a node with two non-time dimensions. Test hiding all, restoring one, reopening, and switching fitting views. Cover competing time axes, an explicit opt-out, duplicate instants, an unmatched draw coordinate and a missing Y. With row export off or `max_values=0`, verify that the exported time plots omit row-level data and observation arrays, including data-backed times. With `max_draws=0`, verify the observed series in both a model-only export and one supplied with draws. At handoff, update the README and gallery walkthroughs and link the local predator–prey and fractional-year reports with the nodes to open.
+
+## 20. Organize the gallery and clean up old reports
+
+Open `reports/gallery/index.html` to choose a tutorial model such as radon or a feature example such as fractional years. Both sections travel with the index, and each report also opens on its own.
+
+| Location | What belongs there |
+| --- | --- |
+| `examples/` | Runnable feature examples. Keep the tutorial model builders, source credits, license, and gallery builder in `examples/gallery/`. Tests can reuse these models. |
+| `reports/gallery/` | One index with **Tutorial models** and **Feature examples** sections. Link to standalone reports using relative paths into `tutorials/` and `features/`. Each entry names the model, its data and draw sources, a node to open, what to look for, and any known limitation. |
+| `tests/` | Synthetic edge cases, expected values, numerical assertions, and offline browser checks. Generate test HTML in pytest temporary directories. |
+| `reports/review/<milestone>/` | Temporary handoff reports for visual checks that need a dedicated fixture. Retire them when the review closes and any regression has a test. |
+
+Move the assertions in `examples/gallery/checks.py` into the test suite. Give the gallery entries their own walkthrough text so the index can be built without running tests. Keep detailed check results and failure reproductions with the test run. Keep any metadata needed for single-entry rebuilds outside the shareable HTML directory.
+
+Trace existing reports, scripts, and templates back to their producers and consumers in the README, CI, tests, and gallery builder. Remove obsolete generators and superseded project outputs such as `regression_before_fitting.html` and `regression_after_fitting.html`, now covered by `fitted_regression.html`. Retire old milestone probes and duplicate gallery builds once their review cases are accounted for. Preserve personal exports and files of unknown origin. Update the README commands, CI wheel check, and contributor handoff paths together.
+
+**Acceptance checks**
+
+- Starting with empty output, build the gallery from the installed wheel with one documented command. The index links all sixteen tutorial reports and six feature reports exactly once. Rebuild radon alone and verify the other entries still open.
+- Move just the gallery directory and open it offline. Follow every report link. Inspect `alpha` in radon and `level` in fractional years, then open either report on its own. The HTML files contain everything needed to explore the model.
+- Run the source and wheel checks against temporary output. Verify the reader’s gallery has the same files and contents afterward. Check the existing checkout for retired outputs as well as checking a fresh build. Hand off the local index and list what was removed and why.

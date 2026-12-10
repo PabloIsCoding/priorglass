@@ -1,14 +1,17 @@
-"""Run explicitly with Playwright after generating the full gallery."""
+"""Build the gallery in a temporary directory and browse it offline."""
 
+import subprocess
+import sys
+from hashlib import sha256
 from itertools import combinations, pairwise
 from math import dist
 from pathlib import Path
-from shutil import copytree
+from shutil import copy2, copytree
 
 import numpy as np
 from playwright.sync_api import expect, sync_playwright
 
-GALLERY = Path(__file__).resolve().parents[1] / "reports" / "gallery"
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def side(start, end, point):
@@ -684,13 +687,46 @@ def inspect_lotka_volterra(page):
     assert plot.evaluate("el => el.data.map(trace => trace.name)") == ["Lynx", "Lynx"]
 
 
+def inspect_fractional_years(page):
+    level = select_variable(page, "level")
+    plot = level.locator(".time-path-plot")
+    expect(plot).to_be_visible()
+    series = plot.evaluate("el => el.data.map(trace => [trace.name, Array.from(trace.x)])")
+    assert {name for name, _ in series} == {"North", "South"}
+    assert all(times == [0, 0.125, 0.75] for _, times in series)
+
+
 def test_moved_gallery_offline(tmp_path):
+    built = tmp_path / "built"
+    command = [
+        sys.executable,
+        "-I",
+        str(ROOT / "examples/gallery/build.py"),
+        "--output",
+        str(built),
+    ]
+    subprocess.run(command, cwd=ROOT, check=True)
+    radon = built / "tutorials" / "radon.html"
+    index_file = built / "index.html"
+    assert radon.is_file()
+    before = {
+        file: (file.stat().st_mtime_ns, sha256(file.read_bytes()).digest())
+        for file in built.rglob("*")
+        if file.is_file() and file != radon and file != index_file
+    }
+    assert len(before) == 21
+    assert all(file.suffix == ".html" for file in before)
+    radon.unlink()
+    subprocess.run([*command, "radon"], cwd=ROOT, check=True)
+    assert radon.is_file()
+    assert {
+        file: (file.stat().st_mtime_ns, sha256(file.read_bytes()).digest())
+        for file in built.rglob("*")
+        if file.is_file() and file != radon and file != index_file
+    } == before
+
     gallery = tmp_path / "moved"
-    copytree(
-        GALLERY,
-        gallery,
-        ignore=lambda _, files: [name for name in files if not name.endswith(".html")],
-    )
+    copytree(built, gallery)
     checks = {
         "Linear regression": lambda page: inspect_linear(page, named_predictor=False),
         "Linear regression with a named predictor": lambda page: inspect_linear(
@@ -713,6 +749,14 @@ def test_moved_gallery_offline(tmp_path):
         "Black-box likelihood": inspect_black_box_likelihood,
         "Lotka–Volterra predator–prey model": inspect_lotka_volterra,
     }
+    features = {
+        "Linear regression before fitting": None,
+        "Hierarchical logistic regression": None,
+        "Two-feature regression": None,
+        "Linear relationships": None,
+        "Grouped logistic relationships": None,
+        "Fractional years": inspect_fractional_years,
+    }
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(offline=True, viewport={"width": 1280, "height": 900})
@@ -724,24 +768,38 @@ def test_moved_gallery_offline(tmp_path):
         index = (gallery / "index.html").as_uri()
         page.goto(index)
         assert not page.evaluate("navigator.onLine")
-        expect(page.locator("article h2 a")).to_have_count(len(checks))
-        expect(page.locator(".failed")).to_have_count(0)
+        expect(page.locator("main > section > h2")).to_have_text(
+            ["Tutorial models", "Feature examples"]
+        )
+        expect(page.locator("article h3 a")).to_have_count(len(checks) + len(features))
         reports = set()
-        for title, inspect in checks.items():
+        for title, inspect in (checks | features).items():
             page.get_by_role("link", name=title, exact=True).click()
             reports.add(page.url)
             expect(page.locator("#graph canvas").first).to_be_visible()
-            crossings, overlaps, obstructed, coincident = graph_geometry(page)
-            print(f"{title} has {crossings} crossing edge pairs")
-            assert crossings == 0, title
-            assert not overlaps, (title, overlaps)
-            assert not obstructed, (title, obstructed)
-            assert not coincident, (title, coincident)
+            group = "tutorials" if title in checks else "features"
+            assert page.url.startswith((gallery / group).as_uri() + "/")
+            if title in checks:
+                crossings, overlaps, obstructed, coincident = graph_geometry(page)
+                print(f"{title} has {crossings} crossing edge pairs")
+                assert crossings == 0, title
+                assert not overlaps, (title, overlaps)
+                assert not obstructed, (title, obstructed)
+                assert not coincident, (title, coincident)
             if title == "Coal mine disasters":
                 check_coal_layout(page)
-            inspect(page)
+            if inspect:
+                inspect(page)
             page.go_back()
+        assert len(reports) == len(checks) + len(features)
         assert set(requests) == reports | {index}
         assert all(url.startswith(gallery.as_uri() + "/") for url in requests)
+        standalone = tmp_path / "standalone"
+        standalone.mkdir()
+        report = standalone / "fractional_years.html"
+        copy2(gallery / "features" / report.name, report)
+        page.goto(report.as_uri())
+        inspect_fractional_years(page)
+        assert requests[-1] == report.as_uri()
         assert not errors, errors
         browser.close()
