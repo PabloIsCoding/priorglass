@@ -76,6 +76,7 @@ function mathLiteral(text) {
 }
 
 function mathOption(value) {
+  if (value === null) return mathIdentifier("None");
   if (Array.isArray(value)) {
     const items = mathList(value.map(mathOption));
     if (value.length === 1) items.push(mathOperator(","));

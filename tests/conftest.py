@@ -1,5 +1,6 @@
 import numpy as np
 import pymc as pm
+import pytensor.tensor as pt
 import pytest
 
 PROBABILITY = "p<img src=x>"
@@ -34,3 +35,27 @@ def hierarchical_model():
 @pytest.fixture
 def probability_name():
     return PROBABILITY
+
+
+@pytest.fixture(scope="module")
+def forecast_model():
+    with pm.Model(coords={"year": [1, 3, 5]}) as model:
+        mode = pm.Bernoulli("mode", 0.4)
+        center = pt.as_tensor_variable([0.31234, 0.67891])[mode]
+        for label, mean in (("fixed", 0.4), ("conditional", center)):
+            probability = pm.Uniform(
+                f"{label}_probability",
+                lower=0.5 * pt.erfc((mean + 0.2) / 0.3),
+                upper=0.5 * pt.erfc((mean - 0.8) / 0.3),
+            )
+            pm.Deterministic(f"{label}_level", mean + 0.3 * pt.erfinv(2 * probability - 1))
+
+        flow = pm.Normal("flow", dims="year")
+        start = pm.Normal("start")
+        pm.Deterministic("change", pt.expm1(start))
+        pm.Deterministic("path", pt.exp(pt.cumsum(pt.log1p(pt.abs(flow)))), dims="year")
+        vector = pt.concatenate([start[None], flow])
+        moves = pt.concatenate([(start - 7)[None], pt.diff(vector)])
+        adjustment = pt.switch(moves >= 0, moves, 0.3 * moves)
+        pm.Deterministic("net", vector - adjustment - (adjustment + vector) / (1 + start))
+    return model

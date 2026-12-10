@@ -1,6 +1,8 @@
 # Roadmap
 
-Milestones 1–26 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
+Milestones 1–27 are complete. The [offline gallery](README.md#offline-model-gallery) includes sixteen tutorial models and six feature examples built with PyMC 6.
+
+The latest milestone restores missing equations in forecast models. [Milestone 27](#27-recover-the-missing-forecast-equations)
 
 ## Project history
 
@@ -33,6 +35,7 @@ Milestones 1–26 are complete. The [offline gallery](README.md#offline-model-ga
 | [24 · Prior Glass](#24-rename-the-project-to-prior-glass) | The package, examples and reports now share the Prior Glass name. Modelers use `import priorglass as pg` to preview and export. Existing offline galleries can be rebuilt under the new name. |
 | [25 · Small array comparisons](#25-compare-small-arrays-when-opening-a-variable) | Readers can compare a small array on first click and select a cell to inspect its draws. The forest model shows the full species mix for both forests in one retained draw, and the café model shows both coefficients for both cafés. |
 | [26 · Plot selection](#26-choose-the-opening-plot-from-what-the-values-represent) | Model operators and coordinate roles determine the opening plot. Readers can compare category probabilities across forests in one draw, inspect regional measurements with their errors, and see a verified model function before sampling. |
+| [27 · Forecast equations](#27-recover-the-missing-forecast-equations) | Readers can inspect prior bounds that depend on model inputs, inverse CDF transforms, cumulative operations, and longer deterministic equations. |
 
 ## 1. Export one model end to end
 
@@ -563,3 +566,14 @@ Count one case per row on a fresh opening. Use After fitting unless another sour
 | Custom distribution named Dirichlet, fitted vector | Coefficient medians and 94% HDIs | The custom operator supplies no evidence of a category event. |
 | Ordinary matrix with the forest values | Bounded array overview | The matrix has matching shape and values without a probability or group-effect role. |
 | Independent Bernoulli probabilities with the forest values | Bounded array overview | Each probability parameterizes a separate Bernoulli outcome. Row sums of one are incidental. |
+
+## 27. Recover the missing forecast equations
+
+**Completed.** Open `conditional_probability` for bounds that depend on the selected mode, `conditional_level` for the inverse CDF transform, or `path` for the cumulative equation and its supplied prior paths. Open `net` to see the longer equation with shared intermediate calculations. [Synthetic forecast](reports/review/27/synthetic_forecast.html)
+
+The exporter displays `erfc`, `erfinv`, `expm1`, and `log1p` in model equations. It shows the axis for cumulative sums and products, including when a calculation flattens its input. Raising the expression traversal limit from 100 to 200 visits allows longer equations to render and keeps expansion bounded.
+
+### Verification
+
+- The unsampled synthetic export shows both bounds for fixed and conditional Uniform variables and the formulas for their transforms. The regressions check cumulative axes, the size limit for much larger expressions, and selective exports that withhold array values and draws.
+- From an installed wheel, offline Chromium at phone width shows both MathML and copyable plain text for the conditional bounds, inverse transform, cumulative path, and longer equation. The plotted path matches the supplied draws.

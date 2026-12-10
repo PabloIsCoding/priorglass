@@ -47,6 +47,44 @@ def open_coordinate_detail(panel):
     panel.get_by_role("button", name="At one coordinate", exact=True).click()
 
 
+def test_offline_forecast_equations_with_prior_paths(forecast_model, tmp_path):
+    prior = az.from_dict(
+        {"prior": {"path": np.array([[[1.25, 2.5, 3.75], [2.0, 3.0, 4.0]]])}},
+        coords={"year": [1, 3, 5]},
+        dims={"path": ["year"]},
+    )
+    report = export_html(forecast_model, tmp_path / "forecast.html", idata=prior)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch()
+        page = browser.new_page(offline=True, viewport={"width": 390, "height": 844})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(report.as_uri())
+        for name, terms in [
+            ("conditional_probability", ("lower", "upper", "erfc", "mode")),
+            ("conditional_level", ("erfinv", "conditional_probability")),
+            ("net", ("concatenate", "start", "flow")),
+            ("path", ("cumsum", "log1p", "flow")),
+        ]:
+            inspector = open_variable(page, name)
+            equation = inspector.get_by_role("region", name="Equation").locator("math")
+            inspector.get_by_text("Plain text", exact=True).click()
+            plain = inspector.locator(".equation-text code")
+            expect(plain).to_be_visible()
+            for term in terms:
+                expect(equation).to_contain_text(term)
+                expect(plain).to_contain_text(term)
+            if name == "path":
+                plot = inspector.locator(".time-path-plot")
+                expect(plot).to_be_visible()
+                x, y = plot.evaluate("el => [el.data[0].x, el.data[0].y]")
+                assert x == [1, 3, 5]
+                assert y == [1.25, 2.5, 3.75]
+            page.keyboard.press("Escape")
+        assert not errors
+        browser.close()
+
+
 def test_offline_verified_model_function_opens_its_curve_before_sampling(tmp_path):
     with pm.Model() as model:
         predictor = pm.Data("predictor", [-2.0, 0.5, 3.0])

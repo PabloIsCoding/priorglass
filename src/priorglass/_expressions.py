@@ -8,7 +8,9 @@ from pytensor.scalar.basic import ScalarConstant
 from pytensor.tensor.basic import Alloc, Eye, Join, MakeVector, ScalarFromTensor, TensorFromScalar
 from pytensor.tensor.blockwise import Blockwise
 from pytensor.tensor.elemwise import DimShuffle, Elemwise
+from pytensor.tensor.extra_ops import CumOp
 from pytensor.tensor.math import Dot, Sum
+from pytensor.tensor.shape import Reshape
 from pytensor.tensor.subtensor import (
     AdvancedIncSubtensor,
     AdvancedSubtensor,
@@ -32,7 +34,26 @@ _INFIX = {
     "matmul": ("@", 2),
     "pow": ("**", 3),
 }
-_FUNCTIONS = {"abs", "cos", "exp", "floor", "log", "neg", "sigmoid", "sign", "sin", "sqrt", "tanh"}
+_FUNCTIONS = {
+    "abs",
+    "cos",
+    "erfc",
+    "erfinv",
+    "exp",
+    "expm1",
+    "floor",
+    "log",
+    "log1p",
+    "neg",
+    "sigmoid",
+    "sign",
+    "sin",
+    "sqrt",
+    "tanh",
+}
+_CUMULATIVE = {"add": "cumsum", "mul": "cumprod"}
+# Count repeated visits because shared PyTensor terms expand at each use in the equation.
+_MAX_EXPRESSION_VISITS = 200
 
 
 def differential_equation(var):
@@ -293,6 +314,19 @@ def _expression(var, refs, budget, constants):
             "args": [_expression(operand, refs, budget, constants)],
             "options": options,
         }
+    if isinstance(op, CumOp) and op.mode in _CUMULATIVE:
+        (operand,) = inputs
+        axis = op.axis
+        # PyTensor implements axis=None by raveling the operand and using axis 0.
+        if operand not in refs and operand.owner and isinstance(operand.owner.op, Reshape):
+            source, shape = operand.owner.inputs
+            if axis == 0 and isinstance(shape, TensorConstant) and shape.data.tolist() == [-1]:
+                operand, axis = source, None
+        return {
+            "op": _CUMULATIVE[op.mode],
+            "args": [_expression(operand, refs, budget, constants)],
+            "options": {"axis": axis},
+        }
     if operands := _matmul_operands(var, refs):
         left, right = operands
         args = [_expression(arg, refs, budget, constants) for arg in operands]
@@ -345,7 +379,7 @@ def inspect_expression(var, refs, constants=None):
         ExpressionArrays(getattr(constants, "visible", True)) if constants is not None else None
     )
     try:
-        tree = _expression(var, refs, [None] * 100, pending)
+        tree = _expression(var, refs, [None] * _MAX_EXPRESSION_VISITS, pending)
     except ValueError as error:
         return None, str(error)
     if constants is not None:

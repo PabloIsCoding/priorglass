@@ -23,6 +23,86 @@ def payload(report):
     return json.loads(match[1])
 
 
+@pytest.fixture(scope="module")
+def forecast_nodes(forecast_model, tmp_path_factory):
+    path = tmp_path_factory.mktemp("forecast") / "model.html"
+    report = payload(export_html(forecast_model, path).read_text())
+    return {node["name"]: node for node in report["nodes"]}
+
+
+@pytest.mark.parametrize("kind", ["fixed", "conditional"])
+def test_inverse_cdf_uniform_bounds(forecast_nodes, kind):
+    node = forecast_nodes[f"{kind}_probability"]
+    parameters = node["distribution"]["parameters"]
+    assert [p["name"] for p in parameters] == ["lower", "upper"]
+    for parameter in parameters:
+        assert "erfc(" in (parameter["expression"] or ""), parameter
+        assert ("[mode]" in parameter["expression"]) == (kind == "conditional")
+    assert parameters[0]["expression"] != parameters[1]["expression"]
+    assert bool(node["chart"]) == (kind == "fixed")
+
+
+@pytest.mark.parametrize(
+    ("name", "terms"),
+    [
+        ("fixed_level", ("erfinv(", "fixed_probability")),
+        ("conditional_level", ("erfinv(", "conditional_probability", "[mode]")),
+        ("change", ("expm1(start)",)),
+        ("path", ("cumsum(", "log1p(", "flow")),
+        ("net", ("concatenate(", "flow", "start", " if ", " else ", "0.3")),
+    ],
+)
+def test_forecast_deterministic_equations(forecast_nodes, name, terms):
+    node = forecast_nodes[name]
+    assert node.get("formula_tree"), node.get("formula_note")
+    for term in terms:
+        assert term in node["formula"]
+
+
+def test_cumulative_axis_and_mode_are_distinguishable(tmp_path):
+    with pm.Model() as model:
+        grid = pm.Normal("grid", shape=(2, 3))
+        pm.Deterministic("across", pt.cumsum(grid, axis=1))
+        pm.Deterministic("down", pt.cumsum(grid, axis=0))
+        pm.Deterministic("product", pt.cumprod(grid, axis=1))
+        pm.Deterministic("flattened", pt.cumsum(grid))
+    nodes = {
+        n["name"]: n
+        for n in payload(export_html(model, tmp_path / "axis.html").read_text())["nodes"]
+    }
+    assert nodes["across"]["formula"] == "cumsum(grid, axis=1)"
+    assert nodes["down"]["formula"] == "cumsum(grid, axis=0)"
+    assert nodes["product"]["formula"] == "cumprod(grid, axis=1)"
+    assert nodes["flattened"]["formula"] == "cumsum(grid, axis=None)"
+
+
+def test_large_shared_expression_keeps_size_diagnostic(tmp_path):
+    with pm.Model() as model:
+        term = pm.Normal("start")
+        for _ in range(24):
+            term = term + term
+        pm.Deterministic("expanded", term)
+    report = payload(export_html(model, tmp_path / "large.html").read_text())
+    node = next(node for node in report["nodes"] if node["name"] == "expanded")
+    assert node["formula"] is None
+    assert node["formula_note"] == "Expression is too large"
+
+
+def test_conditional_transform_honors_selective_export(forecast_model, tmp_path):
+    prior = az.from_dict({"prior": {"conditional_level": np.array([[0.7, 0.3]])}})
+    path = export_html(forecast_model, tmp_path / "select.html", idata=prior, publish={})
+    report = payload(path.read_text())
+    nodes = {node["name"]: node for node in report["nodes"]}
+    parameters = nodes["conditional_probability"]["distribution"]["parameters"]
+    for parameter in parameters:
+        assert "erfc(" in (parameter["expression"] or "")
+        assert "[mode]" in parameter["expression"]
+    assert "erfinv(" in (nodes["conditional_level"]["formula"] or "")
+    assert "0.31234" not in json.dumps(report)
+    assert "0.67891" not in json.dumps(report)
+    assert not report.get("draws")
+
+
 def test_observed_custom_dist_preserves_user_supplied_family_name(tmp_path):
     with pm.Model() as model:
         center = pm.Normal("center")
